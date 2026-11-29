@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type CSSProperties } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import ExhibitPicker from '../components/ExhibitPicker'
 import { OPEN } from '../components/OneExhibit'
 import TagInput, { TagList } from '../components/TagInput'
 import { displayVenueName, getCatalog, todayInSeoul, type CatalogEntry } from '../lib/catalog'
@@ -8,28 +10,18 @@ import { SEED_RECORDS } from '../lib/seed'
 import { getCachedStats, subscribeStats } from '../lib/sharedRatings'
 import { backfillShared, clearAndSync, saveAndSync, shareQueue } from '../lib/shareSync'
 import { TAGS, tagsOf } from '../lib/tags'
-import {
-  ARCHIVE_KEY,
-  browserStorage,
-  buildExport,
-  createRecord,
-  emptyArchive,
-  exportFileName,
-  IMPORT_ERROR_MESSAGE,
-  IMPORT_MAX_BYTES,
-  loadArchive,
-  mergeImport,
-  parseImport,
-  viewOf,
-  type RecordStatus,
-} from '../lib/archive'
+import { ARCHIVE_KEY, browserStorage, buildExport, createRecord, emptyArchive, exportFileName, IMPORT_ERROR_MESSAGE, IMPORT_MAX_BYTES, loadArchive, mergeImport, parseImport, viewOf, type RecordStatus } from '../lib/archive'
 import { allowedVisitRange, visitDateProblem, visitFormNotice } from '../lib/visitDate'
 import type { ArchiveData, VisitRecord } from '../types/records'
 
 const WEEK = ['일', '월', '화', '수', '목', '금', '토']
-const STARS = [5, 4, 3, 2, 1]
-// 카탈로그에 없는 전시 표시 문구
-const STATUS_LABEL: Record<RecordStatus, string> = { listed: '', ended: ' · 종료된 전시', unlisted: ' · 목록에서 빠진 전시' }
+const STARS = [1, 2, 3, 4, 5]
+const TIMES = Array.from({ length: 95 }, (_, i) => 10 + i * 5)
+const STATUS: Record<RecordStatus, string> = { listed: '', ended: ' · 종료된 전시', unlisted: ' · 목록에서 빠진 전시' }
+
+const FIELD: CSSProperties = { display: 'flex', flex: '1 1 68px', flexDirection: 'column', gap: 7, minWidth: 0, fontSize: 12, fontWeight: 700, color: 'var(--muted)' }
+const CONTROL: CSSProperties = { width: '100%', minWidth: 0, height: 44, boxSizing: 'border-box', margin: 0, padding: '0 8px', fontSize: 14, fontWeight: 600, color: 'var(--text)' }
+const POSTER: CSSProperties = { position: 'relative', flex: '0 0 clamp(76px, 24%, 124px)', minWidth: 0, background: 'var(--surface-soft)', border: '1px solid var(--line)', borderRadius: 'var(--radius)', overflow: 'hidden' }
 
 // 날짜 점 구분 변환
 function FORMAT(iso: string) {
@@ -41,12 +33,12 @@ function LATEST(records: VisitRecord[]) {
   return [...records].sort((a, b) => b.date.localeCompare(a.date))[0]?.date ?? todayInSeoul()
 }
 
-// 같은 관람일이면 나중에 만든 기록이 위로 오게 정렬
+// 최신 기록 -> 위 정렬
 function NEWEST(a: VisitRecord, b: VisitRecord) {
   return b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
 }
 
-// 관람 기록 항목. 카탈로그에 전시가 없으면(끝난 전시) 기록할 때 복사해 둔 정보를 보여 준다
+// 관람 기록 항목
 function ITEM({ entry, found, today, share, drop }: { entry: VisitRecord; found: CatalogEntry | undefined; today: string; share: (id: string) => void; drop: (id: string) => void }) {
   const view = viewOf(entry, found, today)
   const venue = view.venueName || '장소 미상'
@@ -60,7 +52,7 @@ function ITEM({ entry, found, today, share, drop }: { entry: VisitRecord; found:
           <strong>{view.title}</strong>
           <span>{FORMAT(entry.date)}</span>
         </div>
-        <p className="record-venue">{venue} · {field}{STATUS_LABEL[view.status]}</p>
+        <p className="record-venue">{venue} · {field}{STATUS[view.status]}</p>
         <p className="record-meta">{'★'.repeat(entry.rating)}{'☆'.repeat(5 - entry.rating)} · 실제 {entry.visitMinutes}분</p>
         {entry.note && <p className="record-note">{entry.note}</p>}
         <TagList tags={entry.tags} />
@@ -74,27 +66,27 @@ function ITEM({ entry, found, today, share, drop }: { entry: VisitRecord; found:
   )
 }
 
-export default function Archive() {
+export default function MAIN() {
   const catalog = useMemo(() => getCatalog(), [])
   const map = useMemo(() => new Map(catalog.map((c) => [c.exhibition.id, c])), [catalog])
   const today = useMemo(() => todayInSeoul(), [])
   const storage = useMemo(() => browserStorage(), [])
 
-  // 처음 읽을 때 예전 형식(v1)이면 v2로 옮겨 저장한다
   const [loaded] = useState(() => loadArchive(storage, (id) => map.get(id)))
   const [archive, setArchive] = useState<ArchiveData>(loaded.data)
   const [saveFailed, setSaveFailed] = useState(loaded.saveFailed)
-  const [exhibit, setExhibit] = useState(() => catalog[0]?.exhibition.id ?? '')
+  const [params, setParams] = useSearchParams()
+  const requested = params.get('exhibit')
+  const [exhibit, setExhibit] = useState('')
+  const form = useRef<HTMLDivElement>(null)
   const [date, setDate] = useState(today)
   const [rating, setRating] = useState('5')
   const [time, setTime] = useState('70')
   const [note, setNote] = useState('')
   const [tags, setTags] = useState<string[]>([])
   const [shared, setShared] = useState(false)
-  // 가져오기 버튼이 여는 파일 선택 창
   const importInput = useRef<HTMLInputElement>(null)
   const stats = useSyncExternalStore(subscribeStats, getCachedStats)
-  // 서버에 반영하지 못한 공유 변경 (메모리에만 있음, src/lib/shareSync.ts 참고)
   const sync = useSyncExternalStore(shareQueue.subscribe, shareQueue.getSnapshot)
   const [picked, setPicked] = useState(() => LATEST(archive.records))
   const [view, setView] = useState(() => {
@@ -102,32 +94,40 @@ export default function Archive() {
     return { year, month: month - 1 }
   })
 
-  // 다른 탭에서 아카이브를 바꾸면 다시 읽는다. 오래된 상태로 저장해 다른 탭의 변경을 덮어쓰지 않게 한다
-  // (key가 null이면 다른 탭에서 localStorage.clear()를 부른 것)
   useEffect(() => {
-    function onStorage(e: StorageEvent) {
+    // 저장소 변경 동기화
+    function STORAGE(e: StorageEvent) {
       if (e.key !== ARCHIVE_KEY && e.key !== null) return
       setArchive(loadArchive(storage, (id) => map.get(id)).data)
     }
-    window.addEventListener('storage', onStorage)
-    return () => window.removeEventListener('storage', onStorage)
+    window.addEventListener('storage', STORAGE)
+    return () => window.removeEventListener('storage', STORAGE)
   }, [storage, map])
 
-  // 서버 연동 전부터 공유 중이던 기록은 서버에 없으므로 처음 열 때 한 번 올린다 (브라우저에 표시를 남겨 다시 하지 않음)
   useEffect(() => {
     backfillShared(storage, loaded.data.records)
   }, [storage, loaded])
+
+  useEffect(() => {
+    if (!requested) return
+    if (map.has(requested)) {
+      setExhibit(requested)
+      form.current?.scrollIntoView({ block: 'start' })
+    }
+    setParams((prev) => { const next = new URLSearchParams(prev); next.delete('exhibit'); return next }, { replace: true })
+  }, [requested, map, setParams])
 
   const { records, interests } = archive
   const sorted = useMemo(() => [...records].sort(NEWEST), [records])
   const dates = useMemo(() => new Set(records.map((r) => r.date)), [records])
   const daily = sorted.filter((r) => r.date === picked)
-  // 고른 전시의 기간·오늘 기준 관람일 범위와 문제 문구 (src/lib/visitDate.ts)
-  const period = map.get(exhibit)?.exhibition ?? {}
+  const selection = map.get(exhibit)
+  const selected = selection?.exhibition
+  const period = selected ?? {}
   const range = allowedVisitRange(period, today)
-  const dateNotice = visitFormNotice(date, period, today)
+  const dateNotice = exhibit ? visitFormNotice(date, period, today) : null
+  const blocked = !exhibit || range.empty || dateNotice !== null || !TIMES.includes(Number(time))
 
-  // 맞춤 추천은 주제 태그 기준 (src/lib/recommend.ts). 기록의 태그는 카탈로그에 있으면 그 전시로, 빠졌으면 기록할 때의 사본으로 구한다
   const myRecords = useMemo(() => records.map((r) => {
     const found = map.get(r.exhibitionId)
     return { ...fromVisitRecord(r), tags: found ? tagsOf(found) : snapshotTags(r.exhibition) }
@@ -158,8 +158,7 @@ export default function Archive() {
     setView({ year: next.getFullYear(), month: next.getMonth() })
   }
 
-  // 아카이브 상태 변경 + 브라우저 저장. 저장에 성공했을 때만 syncIds 전시의 익명 공유를 서버에 맞춘다
-  // (공유 중인 최신 기록 upsert, 없으면 delete. 저장에 실패했는데 보내면 새로고침 때 기록은 사라지고 서버 행만 남는다)
+  // 아카이브 상태 변경 및 브라우저 저장
   function UPDATE(change: (prev: ArchiveData) => ArchiveData, syncIds: readonly string[] = []) {
     const next = change(archive)
     setArchive(next)
@@ -169,14 +168,11 @@ export default function Archive() {
   // 관람 기록 검증 및 저장
   function SAVE() {
     const found = map.get(exhibit)
-    if (!found) return
-    // 화면에서 버튼을 막아도 한 번 더 검사한다 (전시 기간 밖·오늘 이후 날짜는 저장하지 않음)
+    if (!found || !TIMES.includes(Number(time))) return
     if (visitDateProblem(date, found.exhibition, today)) return
 
-    // 별점·관람 시간(10~480분 정수, 소수는 반올림)·날짜 검증은 createRecord가 한다
     const entry = createRecord({ entry: found, date, rating: Number(rating), visitMinutes: Number(time), note, shared, tags })
     if (!entry) return
-    // 공유에 동의한 기록만 서버에 보낸다 (값은 createRecord가 검증·반올림한 entry 기준)
     UPDATE((prev) => ({ ...prev, records: [entry, ...prev.records] }), entry.shared ? [entry.exhibitionId] : [])
     setPicked(entry.date)
     const [year, month] = entry.date.split('-').map(Number)
@@ -185,26 +181,26 @@ export default function Archive() {
     setTags([])
   }
 
-  // 기록 공유 상태 (켜기·끄기 모두 서버에 반영)
+  // 기록 공유 상태
   function SHARE(id: string) {
     const target = records.find((r) => r.id === id)
     if (!target) return
     UPDATE((prev) => ({ ...prev, records: prev.records.map((r) => (r.id === id ? { ...r, shared: !r.shared } : r)) }), [target.exhibitionId])
   }
 
-  // 관람 기록 삭제 (확인 후). 공유 중이던 기록이면 서버도 맞춘다
+  // 관람 기록 삭제
   function DROP(id: string) {
     if (!window.confirm('이 기록을 삭제하시겠습니까? 되돌릴 수 없습니다.')) return
     const target = records.find((r) => r.id === id)
     UPDATE((prev) => ({ ...prev, records: prev.records.filter((r) => r.id !== id) }), target?.shared ? [target.exhibitionId] : [])
   }
 
-  // 관심 주제 토글 (TAGS 이름으로 저장. 예전에 저장한 분야 이름은 건드리지 않는다)
+  // 관심 주제 토글
   function TOGGLE(tag: string) {
     UPDATE((prev) => ({ ...prev, interests: prev.interests.includes(tag) ? prev.interests.filter((c) => c !== tag) : [...prev.interests, tag] }))
   }
 
-  // 아카이브 JSON 파일로 내려받기
+  // 아카이브 JSON 파일 다운로드
   function EXPORT() {
     const now = new Date()
     const blob = new Blob([JSON.stringify(buildExport(archive, now), null, 2)], { type: 'application/json' })
@@ -215,16 +211,12 @@ export default function Archive() {
     document.body.appendChild(link)
     link.click()
     link.remove()
-    // 바로 해제하면 일부 브라우저(특히 모바일)에서 내려받기가 시작되기 전에 취소되어 1초 늦춘다
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
-  // 내보낸 JSON 파일을 지금 아카이브에 합친다 (확인 후, src/lib/archive.ts parseImport·mergeImport)
-  // 같은 기록(id)은 지금 것을 남기고, 가져온 기록은 익명 공유가 꺼진 채로 들어가므로 서버에 보내지 않는다
-  // 파일을 읽고 확인 창을 띄우는 동안 다른 탭이 아카이브를 바꿀 수 있어, 합치기 전에 저장소에서 다시 읽는다
+  // JSON 파일 -> 지금 아카이브 병합
   async function IMPORT(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
-    // 같은 파일을 다시 골라도 change가 나도록 비운다
     e.target.value = ''
     if (!file) return
     if (file.size > IMPORT_MAX_BYTES) {
@@ -257,18 +249,15 @@ export default function Archive() {
     const message = [`${adding}를 가져옵니다.`, ...skipped]
     if (preview.added) message.push('가져온 기록은 익명 공유가 꺼진 상태로 들어갑니다. 공유하려면 기록마다 다시 켜십시오.')
     if (!window.confirm(message.join('\n'))) return
-    // 확인 창이 떠 있는 동안 바뀐 것까지 반영해 합친다. 공유가 꺼진 기록만 더하므로 서버에 보낼 전시는 없다
     const current = loadArchive(storage, (id) => map.get(id)).data
     const merged = mergeImport(current, parsed.value)
     if (!saveAndSync(storage, merged.data, [])) {
-      // 저장하지 못했으면 화면에 보였다가 새로고침 때 사라지지 않도록 가져오기 전 상태로 둔다
       setArchive(current)
       window.alert('가져온 기록을 브라우저에 저장하지 못했습니다. 저장 공간이 부족할 수 있습니다. 아무것도 바뀌지 않았습니다.')
       return
     }
     setArchive(merged.data)
     setSaveFailed(false)
-    // 기록을 더했으면 달력을 더한 기록 중 가장 최근 관람일로 옮긴다 (새 기록은 지금 기록 뒤에 붙는다)
     if (merged.added) {
       const latest = LATEST(merged.data.records.slice(current.records.length))
       setPicked(latest)
@@ -277,11 +266,9 @@ export default function Archive() {
     }
   }
 
-  // 아카이브 전체 삭제 (확인 후)
+  // 아카이브 전체 삭제
   function WIPE() {
     if (!window.confirm(`기록 ${records.length}개와 관심 주제를 모두 삭제합니다. 익명 공유한 별점·관람 시간·태그도 서버에서 삭제합니다. 되돌릴 수 없습니다.\n먼저 내보내기로 백업해 두십시오.`)) return
-    // 저장소에서 지우지 못했으면 화면도 그대로 두고 서버도 부르지 않는다 (화면만 비우면 새로고침 때 기록이 되살아나 헷갈린다)
-    // 지웠으면 서버의 내 공유 행 전부 삭제. 앞서 대기 중이던 전시별 작업은 버리고, 실패하면 '전체 삭제'로 다시 시도를 기다린다
     if (!clearAndSync(storage)) {
       window.alert('브라우저 저장소에서 삭제하지 못했습니다. 잠시 후 다시 시도하십시오.')
       return
@@ -300,7 +287,6 @@ export default function Archive() {
       <div className="archive-layout">
         <div className="archive-main">
           {saveFailed && <p className="archive-warning">브라우저에 저장하지 못했습니다. 새로고침하면 바뀐 내용이 사라질 수 있으니 내보내기로 백업해 두십시오.</p>}
-          {/* 공유·철회·전체 삭제가 서버에 반영되지 않으면 조용히 넘어가지 않고 알린다 (전체 삭제 버튼은 아래쪽에 있어서, 안내가 보이도록 맨 위에 둔다) */}
           {sync.pendingCount > 0 && (
             <p className="archive-warning" role="alert">
               공유 변경을 서버에 반영하지 못했습니다 ({sync.pendingCount}건).{' '}
@@ -308,38 +294,32 @@ export default function Archive() {
             </p>
           )}
 
-          <div className="panel">
-            <h2>기록</h2>
-            <div className="record-inputs">
-              <label>
-                전시
-                <select value={exhibit} onChange={(e) => setExhibit(e.target.value)}>
-                  {catalog.map((c) => <option key={c.exhibition.id} value={c.exhibition.id}>{c.exhibition.title} · {displayVenueName(c) || '장소 미상'}</option>)}
-                </select>
-              </label>
-              <label>
-                관람일
-                <input type="date" value={date} min={range.min} max={range.max} onChange={(e) => setDate(e.target.value)} />
-              </label>
-              <label>
-                별점
-                <select value={rating} onChange={(e) => setRating(e.target.value)}>
-                  {STARS.map((n) => <option key={n} value={n}>{'★'.repeat(n)}</option>)}
-                </select>
-              </label>
-              <label>
-                실제 관람 시간(분)
-                <input type="number" min="10" max="480" value={time} onChange={(e) => setTime(e.target.value)} />
-              </label>
+          <div className="panel" ref={form} style={{ display: 'grid', gap: 18, minWidth: 0, padding: 'clamp(16px, 3vw, 28px)', scrollMarginTop: 'calc(var(--topbar-height) + 24px)' }}>
+            <h2 style={{ margin: 0 }}>기록</h2>
+            <div style={{ display: 'grid', gap: 7, minWidth: 0 }}>
+              <ExhibitPicker catalog={catalog} value={exhibit} date={date} today={today} onChange={setExhibit} />
+              {selection && <span style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.5 }}>{displayVenueName(selection) || '장소 미상'} · {FORMAT(selection.exhibition.start)} ~ {FORMAT(selection.exhibition.end)}</span>}
             </div>
-            <textarea placeholder="오늘의 관람 메모" value={note} onChange={(e) => setNote(e.target.value)} />
+            <div style={{ display: 'grid', gap: 10 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+                <label style={{ ...FIELD, flex: '1.5 1 122px' }}>관람일<input type="date" value={date} min={range.min} max={range.max} disabled={range.empty} onChange={(e) => setDate(e.target.value)} style={CONTROL} /></label>
+                <label style={FIELD}>별점<select value={rating} onChange={(e) => setRating(e.target.value)} style={CONTROL}>{STARS.map((n) => <option key={n} value={n}>{n}점</option>)}</select></label>
+                <label style={{ ...FIELD, flexBasis: 78 }}>관람 시간<select value={time} onChange={(e) => setTime(e.target.value)} style={CONTROL}>{TIMES.map((n) => <option key={n} value={n}>{n}분</option>)}</select></label>
+              </div>
+              {dateNotice && <p className="archive-warning" role="status">{dateNotice}</p>}
+            </div>
+            <div style={{ display: 'grid', gap: 7 }}>
+              <label htmlFor="archive-note" style={{ fontSize: 12, color: 'var(--muted)' }}>관람 메모 (선택)</label>
+              <div style={{ display: 'flex', alignItems: 'stretch', gap: 12, minWidth: 0 }}>
+                {selected && <div style={POSTER}>{selected.imageUrl ? <img src={selected.imageUrl} alt={`${selected.title} 포스터`} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain' }} /> : <span className="poster-empty" style={{ position: 'absolute', inset: 0 }}>포스터 없음</span>}</div>}
+                <textarea id="archive-note" style={{ flex: 1, minWidth: 0, width: 0, minHeight: 160, height: 160, boxSizing: 'border-box', margin: 0, padding: 14, lineHeight: 1.7, resize: 'vertical' }} placeholder="기억에 남는 작품이나 감상을 적어보세요." value={note} onChange={(e) => setNote(e.target.value)} />
+              </div>
+            </div>
             <TagInput value={tags} onChange={setTags} />
-            <label className="check-row">
-              <input type="checkbox" checked={shared} onChange={(e) => setShared(e.target.checked)} />
-              <span>별점·실제 관람 시간·태그를 익명으로 공유하는 데 동의합니다. 메모와 날짜는 공유하지 않습니다.</span>
-            </label>
-            {dateNotice && <p className="archive-warning" role="status">{dateNotice}</p>}
-            <button type="button" className="primary-button" onClick={SAVE} disabled={dateNotice !== null}>기록 저장</button>
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12, borderTop: '1px solid var(--line)', paddingTop: 16 }}>
+              <label className="check-row" style={{ flex: '1 1 220px', alignItems: 'center', margin: 0, gap: 9 }}><input type="checkbox" checked={shared} onChange={(e) => setShared(e.target.checked)} style={{ width: 16, height: 16, margin: 0, padding: 0 }} /><span style={{ display: 'grid', gap: 3 }}><strong style={{ color: 'var(--text)', fontWeight: 600 }}>별점·관람 시간·태그 익명 공유</strong><span style={{ fontSize: 11 }}>메모와 날짜는 공유하지 않습니다.</span></span></label>
+              <button type="button" className="primary-button" style={{ minHeight: 44, padding: '0 24px', flex: '0 0 auto', marginLeft: 'auto', opacity: blocked ? 0.45 : 1 }} onClick={SAVE} disabled={blocked}>기록 저장</button>
+            </div>
           </div>
 
           <div className="panel">
@@ -387,7 +367,7 @@ export default function Archive() {
           </div>
         </div>
 
-        <aside className="archive-side">
+        <aside className="archive-side" style={{ position: 'static', order: 0 }}>
           <div className="panel recommend">
             <h2>맞춤 추천</h2>
 

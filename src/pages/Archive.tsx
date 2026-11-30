@@ -80,6 +80,7 @@ export default function Archive() {
   const requested = params.get('exhibit')
   const [exhibit, setExhibit] = useState(() => requested && map.has(requested) ? requested : '')
   const [previousRequested, setPreviousRequested] = useState(requested)
+  // ?exhibit= 가 바뀔 때마다 전시를 고른다 (effect 안 setState 대신 렌더 중 갱신, 같은 id를 다시 눌러도 반응)
   if (requested !== previousRequested) {
     setPreviousRequested(requested)
     if (requested && map.has(requested)) setExhibit(requested)
@@ -92,6 +93,9 @@ export default function Archive() {
   const [tags, setTags] = useState<string[]>([])
   const [shared, setShared] = useState(false)
   const importInput = useRef<HTMLInputElement>(null)
+  // 저장하지 못해 화면에만 있는 변경이 있는지. UPDATE가 저장에 실패하면 켜지고, 저장에 성공하거나 화면을
+  // 저장소 내용으로 바꾸면(다른 탭 변경·전체 삭제) 꺼진다. 꺼져 있으면 화면과 저장소가 같다 — 가져오기가 이 전제를 쓴다.
+  // 가져오기가 파일을 읽는(await) 동안 바뀐 값도 보도록 state가 아니라 ref다
   const unsavedOnScreen = useRef(false)
   const stats = useSyncExternalStore(subscribeStats, getCachedStats)
   const sync = useSyncExternalStore(shareQueue.subscribe, shareQueue.getSnapshot)
@@ -101,6 +105,7 @@ export default function Archive() {
     return { year, month: month - 1 }
   })
 
+  // 다른 탭에서 아카이브를 바꾸면 다시 읽는다. 오래된 상태로 저장해 다른 탭의 변경을 덮어쓰지 않게 한다
   useEffect(() => {
     // 다른 탭 저장소 동기화 및 미저장 상태 초기화
     function onStorage(e: StorageEvent) {
@@ -112,6 +117,7 @@ export default function Archive() {
     return () => window.removeEventListener('storage', onStorage)
   }, [storage, map])
 
+  // 서버 연동 전부터 공유 중이던 기록은 서버에 없으므로 처음 열 때 한 번 올린다 (브라우저에 표시를 남겨 다시 하지 않음)
   useEffect(() => {
     backfillShared(storage, loaded.data.records)
   }, [storage, loaded])
@@ -165,7 +171,8 @@ export default function Archive() {
     setView({ year: next.getFullYear(), month: next.getMonth() })
   }
 
-  // 아카이브 저장 및 공유 동기화·저장 실패 처리
+  // 아카이브 상태 변경 + 브라우저 저장. 저장에 성공했을 때만 syncIds 전시의 익명 공유를 서버에 맞춘다
+  // (공유 중인 최신 기록 upsert, 없으면 delete. 저장에 실패했는데 보내면 새로고침 때 기록은 사라지고 서버 행만 남는다)
   function UPDATE(change: (prev: ArchiveData) => ArchiveData, syncIds: readonly string[] = []) {
     const next = change(archive)
     setArchive(next)
@@ -224,6 +231,7 @@ export default function Archive() {
   }
 
   // 미저장 변경 유실 방지 -> 가져오기 차단
+  // 가져오기는 저장소에서 다시 읽어 합치므로, 화면에만 있던 변경이 저장 결과에서 빠져 사라진다.
   function importBlocked(): boolean {
     if (!unsavedOnScreen.current) return false
     window.alert('브라우저에 저장하지 못한 변경이 있어 지금은 가져올 수 없습니다. 먼저 내보내기로 백업한 뒤 페이지를 새로고침하고 다시 가져오십시오. 백업 파일을 가져오면 저장하지 못한 새 기록은 돌아오지만(익명 공유는 꺼짐), 지우거나 바꾼 내용은 다시 해야 합니다.')
@@ -265,10 +273,12 @@ export default function Archive() {
     const message = [`${adding}를 가져옵니다.`, ...skipped]
     if (preview.added) message.push('가져온 기록은 익명 공유가 꺼진 상태로 들어갑니다. 공유하려면 기록마다 다시 켜십시오.')
     if (!window.confirm(message.join('\n'))) return
+    // 파일을 읽는 동안 저장에 실패한 변경이 생겼을 수 있어 합치기 직전에 한 번 더 본다
     if (importBlocked()) return
     const current = loadArchive(storage, (id) => map.get(id)).data
     const merged = mergeImport(current, parsed.value)
     if (!saveAndSync(storage, merged.data, [])) {
+      // 저장하지 못했으면 화면도 저장소도 그대로 둔다. 가져온 기록이 화면에만 보였다가 새로고침 때 사라지지 않게 한다
       window.alert('가져온 기록을 브라우저에 저장하지 못했습니다. 저장 공간이 부족할 수 있습니다. 아무것도 바뀌지 않았습니다.')
       return
     }
@@ -285,6 +295,8 @@ export default function Archive() {
   // 아카이브 전체 삭제 및 서버 동기화
   function WIPE() {
     if (!window.confirm(`기록 ${records.length}개와 관심 주제를 모두 삭제합니다. 익명 공유한 별점·관람 시간·태그도 서버에서 삭제합니다. 되돌릴 수 없습니다.\n먼저 내보내기로 백업해 두십시오.`)) return
+    // 저장소에서 지우지 못했으면 화면도 그대로 두고 서버도 부르지 않는다 (화면만 비우면 새로고침 때 기록이 되살아나 헷갈린다)
+    // 지웠으면 서버의 내 공유 행 전부 삭제. 앞서 대기 중이던 전시별 작업은 버리고, 실패하면 '전체 삭제'로 다시 시도를 기다린다
     if (!clearAndSync(storage)) {
       window.alert('브라우저 저장소에서 삭제하지 못했습니다. 잠시 후 다시 시도하십시오.')
       return

@@ -22,6 +22,10 @@
 }
 
 .one-body {
+  min-height: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 20px;
 }
@@ -37,10 +41,22 @@
   font: inherit;
   gap: 6px;
   height: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
   padding: 12px;
   text-align: left;
   transition: transform 0.15s ease, box-shadow 0.15s ease;
   width: 100%;
+}
+
+.one-card .status-tag.check,
+.one-card .status-tag.unknown,
+.one-window .tag.check,
+.one-window .tag.unknown,
+.one-window .result-text.check,
+.one-window .result-text.unknown {
+  background: LemonChiffon;
+  color: #111111;
 }
 
 .one-card .status-tag.impossible,
@@ -54,16 +70,6 @@
 .one-window .tag.possible,
 .one-window .result-text.possible {
   background: PaleGreen;
-  color: #111111;
-}
-
-.one-card .status-tag.check,
-.one-card .status-tag.unknown,
-.one-window .tag.check,
-.one-window .tag.unknown,
-.one-window .result-text.check,
-.one-window .result-text.unknown {
-  background: LemonChiffon;
   color: #111111;
 }
 
@@ -96,12 +102,41 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
+  min-width: 0;
+}
+
+.one-head .one-keywords {
+  margin-top: 8px;
+}
+
+.one-keyword {
+  border-radius: 999px;
+  font-size: 0.75rem;
+  line-height: 1.6;
+  padding: 1px 7px;
+}
+
+.one-keyword.topic {
+  background: #f3f4f6;
+  color: #6b7280;
+}
+
+.one-keyword.user {
+  background: #eef2ff;
+  color: #1f2937;
+  font-weight: 600;
+}
+
+.one-keywords {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 
 .one-layout {
   display: grid;
   gap: 24px;
-  grid-template-columns: 240px 1fr;
+  grid-template-columns: 240px minmax(0, 1fr);
 }
 
 .one-meta {
@@ -129,6 +164,7 @@
   background: #f2f4f7;
   border-radius: 12px;
   overflow: hidden;
+  width: 100%;
 }
 
 .one-poster-box img {
@@ -144,7 +180,12 @@
 .one-sections {
   display: grid;
   gap: 12px;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+}
+
+.one-sections > .info-block {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .one-similar {
@@ -195,54 +236,20 @@
 
   .one-layout,
   .one-sections {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .one-poster-box {
     max-width: 220px;
   }
-    .one-similar-list {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
 
-    .one-window {
-      border-radius: 18px 18px 0 0;
-      max-height: 92vh;
-      width: 100%;
-    }
+  .one-similar-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  /* 방문 판정 사유: 사유마다 한 줄 */
-  .one-reason {
-    display: block;
+  .one-window {
+    border-radius: 18px 18px 0 0;
+    max-height: 92vh;
+    width: 100%;
   }
-
-  /* 키워드 (ExhibitKeywords): 사용자 태그 '#태그'는 진하게, 주제
-  태그는 회색 */
-  .one-keywords {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-  }
-
-  .one-head .one-keywords {
-    margin-top: 8px;
-  }
-
-  .one-keyword {
-    padding: 1px 7px;
-    border-radius: 999px;
-    font-size: 0.75rem;
-    line-height: 1.6;
-  }
-
-  .one-keyword.user {
-    background: #eef2ff;
-    color: #1f2937;
-    font-weight: 600;
-  }
-
-  .one-keyword.topic {
-    background: #f3f4f6;
-    color: #6b7280;
-  }
+}

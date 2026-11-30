@@ -78,6 +78,7 @@ npm run dev
 | `data/exhibitions/manual.json` | 서울시 API에 없는 전시 (지금은 국립현대미술관 서울관) | 사람이 직접 추가 |
 | `data/holidays/holidays.json` | 공휴일 | 공공데이터포털 자동 수집 |
 | `data/venues/` | 시설 운영 정보 | 사람이 직접 조사 (작성 중) |
+| `data/visitors/kakao-visitors.json` | 카카오맵 시간별 방문자 데이터 (6곳). 상세 창 참고용 그래프에만 쓰고 판정에는 쓰지 않음 | 2026-11-30 화면 캡처를 사람이 옮긴 근사값 |
 
 운영시간·휴관일은 API로 제공되지 않아 손으로 조사합니다. 그래서 시설 데이터는
 수동이고, 각 항목에 출처(`source`)와 확인 날짜(`verified`)를 남깁니다.

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { calculateDistance, type Coordinate } from '../engine/distance'
 import { rankExhibitions } from '../engine/sort'
 import { readVisitedIds } from '../lib/archive'
-import { basisLabel, displayLocation, displayVenueName, getCatalog, getHolidays, judgeCatalog, todayInSeoul, type CatalogQuery, type JudgedEntry } from '../lib/catalog'
+import { basisLabel, displayLocation, displayVenueName, getCatalog, getHolidays, judgeCatalogRanges, todayInSeoul, type CatalogQuery, type JudgedRangesEntry, type RecommendedEntry } from '../lib/catalog'
 import { glanceWindow } from '../lib/glance'
 import type { JudgeResult } from '../types'
 import OneExhibit, { OPEN } from '../components/OneExhibit'
@@ -28,12 +28,13 @@ declare global {
 }
 
 type Status = '가능' | '불가' | '확인 필요'
-type Item = { id: string; title: string; placeName: string; poster?: string; lat: number | null; lng: number | null; distance?: number; in: boolean; judge: JudgeResult }
+type Item = { id: string; title: string; placeName: string; poster?: string; lat: number | null; lng: number | null; distance?: number; in: boolean; judge: JudgeResult; query: CatalogQuery; recommended: RecommendedEntry[] }
 type Spot = 'here' | 'home' | 'pick'
 type Merit = 'AM' | 'PM'
 type Opt<T> = { value: T; label: string }
 type Group = { key: string; items: Item[] }
 type Time = { ap: Merit; h12: number; min: number }
+type Range = { id: number; y: number; m: number; d: number; start: Time; end: Time }
 
 const BASE: Coordinate = { lat: 37.5759, lng: 126.9768 }
 const RADII = [500, 1000, 2000]
@@ -93,9 +94,9 @@ function CONQUERED(): Set<string> {
 }
 
 // 판정 결과 화면용 항목
-function ITEM({ entry, result }: JudgedEntry, pos: Coordinate | null, dist: number | null, inside: boolean): Item {
+function ITEM({ entry, result, query, recommended }: JudgedRangesEntry, pos: Coordinate | null, dist: number | null, inside: boolean): Item {
   const { exhibition } = entry
-  return { id: exhibition.id, title: exhibition.title, placeName: displayVenueName(entry) || '장소 미상', poster: exhibition.imageUrl || undefined, lat: pos?.lat ?? null, lng: pos?.lng ?? null, distance: dist ?? undefined, in: inside, judge: result }
+  return { id: exhibition.id, title: exhibition.title, placeName: displayVenueName(entry) || '장소 미상', poster: exhibition.imageUrl || undefined, lat: pos?.lat ?? null, lng: pos?.lng ?? null, distance: dist ?? undefined, in: inside, judge: result, query, recommended }
 }
 
 // 판정 결과 안내
@@ -162,11 +163,24 @@ function STEP<T extends string | number>({ name, value, list, set }: { name: str
   )
 }
 
+// 시각 조절 입력
+function TIME({ name, value, hours, minutes, set }: { name: '시작' | '종료'; value: Time; hours: Opt<number>[]; minutes: Opt<number>[]; set: (next: Time) => void }) {
+  return (
+    <>
+      <STEP name={`${name} 오전 오후`} value={value.ap} list={MERITS} set={(ap) => set({ ...value, ap })} />
+      <STEP name={`${name} 시`} value={value.h12} list={hours} set={(h12) => set({ ...value, h12 })} />
+      <span>시</span>
+      <STEP name={`${name} 분`} value={value.min} list={minutes} set={(min) => set({ ...value, min })} />
+      <span>{name === '시작' ? '분부터' : '분까지'}</span>
+    </>
+  )
+}
+
 // 전시 카드 및 관람 오버레이
-function CARD({ ex, cond, time, done }: { ex: Item; cond: CatalogQuery; time: string; done: boolean }) {
+function CARD({ ex, done }: { ex: Item; done: boolean }) {
   return (
     <div className={done ? 'card-slot conquered-card' : 'card-slot'}>
-      <OneExhibit id={ex.id} judge={ex.judge} cond={cond} title={ex.title} venue={ex.placeName} status={STATUS[ex.judge.result]} poster={ex.poster} lines={[ex.distance == null ? '위치 정보 없음' : `${ex.distance}m`, LINE(ex.judge, time)]} />
+      <OneExhibit id={ex.id} judge={ex.judge} cond={ex.query} title={ex.title} venue={ex.placeName} status={STATUS[ex.judge.result]} poster={ex.poster} lines={[ex.distance == null ? '위치 정보 없음' : `${ex.distance}m`, `${ex.query.date.slice(5).replace('-', '/')} · ${LINE(ex.judge, ex.query.stayStart)}`]} />
       {done && (
         <div className="conquered-veil" aria-label="정복 완료">
           <span className="conquered-stamp">관람</span>
@@ -200,6 +214,16 @@ function PANEL({ group, pick }: { group: Group | null; pick: (item: Item) => voi
               <span>{item.distance == null ? '' : `${item.distance}m`}</span>
             </div>
             <span className="map-panel-title">{item.title}</span>
+            {item.in && item.judge.result === 'possible' && item.recommended.length > 0 && (
+              <span className="map-panel-recommend">
+                <span className="map-panel-recommend-label">추천 입장 시각</span>
+                <span className="map-panel-times">
+                  {item.recommended.map(({ date, time }) => (
+                    <span className="map-panel-time" key={`${date}T${time}`}>{date.slice(5).replace('-', '/')} {time}</span>
+                  ))}
+                </span>
+              </span>
+            )}
           </button>
         ))}
       </div>
@@ -240,7 +264,7 @@ function MARK(map: InstanceType<Kakao['maps']['Map']>, center: Coordinate, radiu
   return () => { layers.forEach((o) => o.setMap(null)) }
 }
 
-function NearbyExhibitions() {
+function MAIN() {
   const boxRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<InstanceType<Kakao['maps']['Map']> | null>(null)
   const init = useMemo(() => NOW(), [])
@@ -255,41 +279,48 @@ function NearbyExhibitions() {
   const [radius, setRadius] = useState(1000)
   const [spot, setSpot] = useState<Spot>('home')
   const [pickedKey, setPickedKey] = useState<string | null>(null)
-  const [year, setYear] = useState(init.y)
-  const [month, setMonth] = useState(init.m)
-  const [day, setDay] = useState(init.d)
-  const [startMerit, setStartMerit] = useState<Merit>(init.start.ap)
-  const [startHour, setStartHour] = useState(init.start.h12)
-  const [startMinute, setStartMinute] = useState(init.start.min)
-  const [endMerit, setEndMerit] = useState<Merit>(init.end.ap)
-  const [endHour, setEndHour] = useState(init.end.h12)
-  const [endMinute, setEndMinute] = useState(init.end.min)
+  const [ranges, setRanges] = useState<Range[]>([{ id: 0, ...init }])
+  const nextRangeId = useRef(1)
 
   const yearOpts = useMemo(() => [init.y - 1, init.y, init.y + 1].map((y) => ({ value: y, label: String(y) })), [init.y])
   const monthOpts = useMemo(() => MONTHS.map((m) => ({ value: m, label: String(m) })), [])
-  const dayList = useMemo(() => DAYS(year, month), [year, month])
-  const dayOpts = useMemo(() => dayList.map((d) => ({ value: d, label: String(d) })), [dayList])
   const hourOpts = useMemo(() => HOURS.map((h) => ({ value: h, label: String(h) })), [])
   const minOpts = useMemo(() => MINUTES.map((m) => ({ value: m, label: PAD(m) })), [])
 
-  const safeDay = Math.min(day, dayList.length)
-  const date = useMemo(() => `${year}-${PAD(month)}-${PAD(safeDay)}`, [year, month, safeDay])
-  const stayStart = useMemo(() => CLOCK(startMerit, startHour, startMinute), [startMerit, startHour, startMinute])
-  const stayEnd = useMemo(() => CLOCK(endMerit, endHour, endMinute), [endMerit, endHour, endMinute])
-  const invalidTime = stayEnd <= stayStart
+  // 시간대 추가
+  function ADD() {
+    const id = nextRangeId.current++
+    setRanges((prev) => [...prev, { id, y: prev[prev.length - 1].y, m: prev[prev.length - 1].m, d: prev[prev.length - 1].d, start: SPLIT(600), end: SPLIT(720) }])
+  }
 
-  const cond = useMemo<CatalogQuery>(() => ({ date, stayStart, stayEnd }), [date, stayStart, stayEnd])
-  const go = useCallback((item: Item) => OPEN(item.id, item.judge, cond), [cond])
+  // 시간대 삭제
+  function DROP(id: number) {
+    setRanges((prev) => prev.length > 1 ? prev.filter((r) => r.id !== id) : prev)
+  }
+
+  // 시간대 수정
+  function EDIT(id: number, patch: Partial<Omit<Range, 'id'>>) {
+    setRanges((prev) => prev.map((r) => {
+      if (r.id !== id) return r
+      const next = { ...r, ...patch }
+      return { ...next, d: Math.min(next.d, DAYS(next.y, next.m).length) }
+    }))
+  }
+
+  const queries = useMemo<CatalogQuery[]>(() => ranges.map((r) => ({ date: `${r.y}-${PAD(r.m)}-${PAD(r.d)}`, stayStart: CLOCK(r.start.ap, r.start.h12, r.start.min), stayEnd: CLOCK(r.end.ap, r.end.h12, r.end.min) })), [ranges])
+  const invalidTime = queries.some((q) => q.stayEnd <= q.stayStart)
+  const DETAIL = useCallback((item: Item) => OPEN(item.id, item.judge, item.query), [])
 
   const judged = useMemo(() => {
-    const active = catalog.filter(({ exhibition }) => exhibition.start <= date && date <= exhibition.end)
-    return judgeCatalog(active, cond, holidays).map((j) => {
+    if (invalidTime) return []
+    const active = catalog.filter(({ exhibition }) => queries.some(({ date }) => exhibition.start <= date && date <= exhibition.end))
+    return judgeCatalogRanges(active, queries, holidays).map((j) => {
       const loc = displayLocation(j.entry)
       return { j, pos: loc && loc.lat !== 0 && loc.lng !== 0 ? loc : null }
     })
-  }, [catalog, holidays, date, cond])
+  }, [catalog, holidays, queries, invalidTime])
 
-  const all = useMemo(() => rankExhibitions(judged.filter((r): r is { j: JudgedEntry; pos: Coordinate } => r.pos !== null).map(({ j, pos }) => {
+  const all = useMemo(() => rankExhibitions(judged.filter((r): r is { j: JudgedRangesEntry; pos: Coordinate } => r.pos !== null).map(({ j, pos }) => {
     const dist = calculateDistance(center, pos)
     return ITEM(j, pos, dist, dist <= radius)
   })), [judged, center, radius])
@@ -305,6 +336,7 @@ function NearbyExhibitions() {
     DONG(next, fallback, setLabel)
   }, [])
 
+  // 현재 위치 조회
   function LOCATE() {
     if (!navigator.geolocation) { alert('이 브라우저에서는 현재 위치를 쓸 수 없습니다.'); return }
     navigator.geolocation.getCurrentPosition((pos) => MOVE({ lat: pos.coords.latitude, lng: pos.coords.longitude }, '현재 위치', 'here'), () => alert('위치 권한이 거부되었습니다.'))
@@ -331,36 +363,28 @@ function NearbyExhibitions() {
     <section className="nearby">
       <div className="nearby-head">
         <div className="nearby-plan">
-          <div className="nearby-plan-row">
-            <span className="nearby-plan-label">전시 볼 날짜</span>
-            <div className="nearby-plan-fields">
-              <STEP name="방문 연도" value={year} list={yearOpts} set={setYear} />
-              <span>년</span>
-              <STEP name="방문 월" value={month} list={monthOpts} set={setMonth} />
-              <span>월</span>
-              <STEP name="방문 일" value={safeDay} list={dayOpts} set={setDay} />
-              <span>일</span>
+          <span className="nearby-plan-label">관람 가능 시간</span>
+          {ranges.map((r, index) => (
+            <div className="nearby-range" key={r.id} role="group" aria-label={`시간대 ${index + 1}`}>
+              <div className="nearby-plan-row">
+                <div className="nearby-plan-fields nearby-date">
+                  <STEP name="방문 연도" value={r.y} list={yearOpts} set={(y) => EDIT(r.id, { y })} /><span>년</span>
+                  <STEP name="방문 월" value={r.m} list={monthOpts} set={(m) => EDIT(r.id, { m })} /><span>월</span>
+                  <STEP name="방문 일" value={r.d} list={DAYS(r.y, r.m).map((d) => ({ value: d, label: String(d) }))} set={(d) => EDIT(r.id, { d })} /><span>일</span>
+                </div>
+                <div className="nearby-plan-fields">
+                  <TIME name="시작" value={r.start} hours={hourOpts} minutes={minOpts} set={(start) => EDIT(r.id, { start })} />
+                </div>
+                <div className="nearby-plan-fields">
+                  <TIME name="종료" value={r.end} hours={hourOpts} minutes={minOpts} set={(end) => EDIT(r.id, { end })} />
+                  {ranges.length > 1 && <button type="button" className="chip nearby-range-button" onClick={() => DROP(r.id)}>삭제</button>}
+                </div>
+              </div>
+              {queries[index].stayEnd <= queries[index].stayStart && <p className="nearby-time-warning" role="alert">종료 시각은 시작보다 늦어야 합니다.</p>}
             </div>
-          </div>
-
-          <div className="nearby-plan-row">
-            <span className="nearby-plan-label">가능한 시간</span>
-            <div className="nearby-plan-fields">
-              <STEP name="시작 오전 오후" value={startMerit} list={MERITS} set={setStartMerit} />
-              <STEP name="시작 시" value={startHour} list={hourOpts} set={setStartHour} />
-              <span>시</span>
-              <STEP name="시작 분" value={startMinute} list={minOpts} set={setStartMinute} />
-              <span>분부터</span>
-              <STEP name="종료 오전 오후" value={endMerit} list={MERITS} set={setEndMerit} />
-              <STEP name="종료 시" value={endHour} list={hourOpts} set={setEndHour} />
-              <span>시</span>
-              <STEP name="종료 분" value={endMinute} list={minOpts} set={setEndMinute} />
-              <span>분까지</span>
-            </div>
-            {invalidTime && <p className="time-warning" role="alert" style={{ color: '#c4372b', fontSize: 12, fontWeight: 700, margin: '6px 0 0', width: '100%' }}>종료 시각은 시작보다 늦어야 합니다.</p>}
-          </div>
+          ))}
+          <button type="button" className="chip nearby-range-button" onClick={ADD}>+ 시간대 추가</button>
         </div>
-
         <div className="nearby-place">
           <h1>{label}</h1>
           <p className="hint">지도를 두 번 눌러 위치를 변경하십시오.</p>
@@ -388,7 +412,7 @@ function NearbyExhibitions() {
           </div>
         </div>
 
-        <PANEL group={picked} pick={go} />
+        <PANEL group={picked} pick={DETAIL} />
       </div>
 
       <div className="filter-row nearby-count">
@@ -398,14 +422,14 @@ function NearbyExhibitions() {
       {near.length ? (
         <div className="card-grid">
           {near.map((ex) => (
-            <CARD key={ex.id} ex={ex} cond={cond} time={stayStart} done={done.has(ex.id)} />
+            <CARD key={ex.id} ex={ex} done={done.has(ex.id)} />
           ))}
         </div>
       ) : (
-        <p className="empty-result">선택한 조건으로 볼 수 있는 전시가 없습니다.</p>
+        <p className="empty-result">{invalidTime ? '시간대의 시작·종료 시각을 확인해 주세요.' : '선택한 조건으로 볼 수 있는 전시가 없습니다.'}</p>
       )}
     </section>
   )
 }
 
-export default NearbyExhibitions
+export default MAIN

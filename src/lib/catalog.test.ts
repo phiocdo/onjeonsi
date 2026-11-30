@@ -12,6 +12,8 @@ import {
   getCatalog,
   getVenues,
   judgeEntry,
+  judgeEntryRanges,
+  judgeCatalogRanges,
   mismatchReport,
   SHOW_EXHIBITION_HOURS,
   todayInSeoul,
@@ -155,6 +157,109 @@ describe('judgeEntry', () => {
     const r = judgeEntry(entries[1], { date: '2026-11-21', stayStart: '14:00', stayEnd: '17:00' }, []);
     expect(r.result).toBe('unknown');
     expect(r.reasons).toContain(REASONS.MISSING_VENUE);
+  });
+});
+
+describe('judgeEntryRanges', () => {
+  const entries = build();
+  const sat = { date: '2026-11-21', stayStart: '14:00', stayEnd: '15:00' };
+  const sun = { date: '2026-11-22', stayStart: '14:00', stayEnd: '15:00' };
+  const mon = { date: '2026-11-23', stayStart: '14:00', stayEnd: '15:00' };
+
+  it('시간대 하나면 judgeEntry와 판정이 같다', () => {
+    const r = judgeEntryRanges(entries[0], [sat], []);
+    expect(r.entry).toBe(entries[0]);
+    expect(r.result).toEqual(judgeEntry(entries[0], sat, []));
+    expect(r.query).toBe(sat);
+  });
+
+  it('하나라도 가능이면 가능이고 해당 시간대의 조건을 쓴다', () => {
+    const r = judgeEntryRanges(entries[0], [mon, sat], []);
+    expect(r.result.result).toBe('possible');
+    expect(r.query).toBe(sat);
+    expect(r.recommended).toEqual([{ date: sat.date, time: '14:00' }]);
+  });
+
+  it('모두 불가면 불가이고 추천 시각은 없다', () => {
+    const r = judgeEntryRanges(entries[0], [mon, { ...mon, stayStart: '15:00', stayEnd: '16:00' }], []);
+    expect(r.result.result).toBe('impossible');
+    expect(r.query).toBe(mon);
+    expect(r.recommended).toEqual([]);
+  });
+
+  it('시설 없음: unknown + MISSING_VENUE이고 추천 시각은 없다', () => {
+    const r = judgeEntryRanges(entries[1], [sat, sun], []);
+    expect(r.result.result).toBe('unknown');
+    expect(r.result.reasons).toContain(REASONS.MISSING_VENUE);
+    expect(r.recommended).toEqual([]);
+  });
+
+  it('가능이 없으면 불가보다 unknown을 우선한다', () => {
+    const outside = { ...sat, date: '2026-12-01' };
+    const r = judgeEntryRanges(entries[1], [outside, sat], []);
+    expect(r.result.result).toBe('unknown');
+    expect(r.query).toBe(sat);
+    expect(r.recommended).toEqual([]);
+  });
+
+  it('같은 판정이면 입력 순서상 첫 시간대의 조건을 쓴다', () => {
+    const r = judgeEntryRanges(entries[0], [sun, sat], []);
+    expect(r.query).toBe(sun);
+    expect(r.result).toEqual(judgeEntry(entries[0], sun, []));
+  });
+
+  it('날짜가 다르면 같은 입장 시각도 남기고 날짜·시각 순으로 정렬한다', () => {
+    const r = judgeEntryRanges(entries[0], [sun, sat], []);
+    expect(r.recommended).toEqual([
+      { date: sat.date, time: '14:00' },
+      { date: sun.date, time: '14:00' },
+    ]);
+  });
+
+  it('같은 날짜·시각은 한 번만 세고 최대 3개를 돌려준다', () => {
+    const long = { ...sat, stayEnd: '17:00' };
+    const r = judgeEntryRanges(entries[0], [sun, long, long], []);
+    expect(r.recommended).toEqual([
+      { date: sat.date, time: '14:00' },
+      { date: sat.date, time: '14:30' },
+      { date: sat.date, time: '15:00' },
+    ]);
+  });
+
+  it('30분 단위가 아니어도 판정에서 가능한 입장 시각은 남긴다', () => {
+    const query = { ...sat, stayStart: '14:10', stayEnd: '15:10' };
+    const r = judgeEntryRanges(entries[0], [query], []);
+    expect(r.recommended).toEqual([{ date: sat.date, time: '14:10' }]);
+  });
+
+  it('전시 기간 밖인 날짜는 추천하지 않는다', () => {
+    const outside = { ...sat, date: '2026-12-01' };
+    const r = judgeEntryRanges(entries[0], [outside, sat], []);
+    expect(r.recommended).toEqual([{ date: sat.date, time: '14:00' }]);
+  });
+
+  it('시간대가 없으면 오류를 낸다', () => {
+    expect(() => judgeEntryRanges(entries[0], [], [])).toThrow();
+  });
+
+  it('입력 배열과 객체를 바꾸지 않는다', () => {
+    const queries = [sun, sat];
+    const before = JSON.stringify(queries);
+    judgeEntryRanges(entries[0], queries, []);
+    expect(JSON.stringify(queries)).toBe(before);
+  });
+});
+
+describe('judgeCatalogRanges', () => {
+  it('카탈로그 순서대로 항목마다 복수 시간대 판정을 돌려준다', () => {
+    const entries = build();
+    const queries = [
+      { date: '2026-11-21', stayStart: '14:00', stayEnd: '17:00' },
+      { date: '2026-11-23', stayStart: '14:00', stayEnd: '17:00' },
+    ];
+    expect(judgeCatalogRanges(entries, queries, [])).toEqual(
+      entries.map((entry) => judgeEntryRanges(entry, queries, [])),
+    );
   });
 });
 

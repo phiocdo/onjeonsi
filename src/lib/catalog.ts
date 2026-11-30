@@ -2,20 +2,22 @@
  * 전시 카탈로그: 전시를 시설에 연결하고, 판정 근거를 정하고, 판정하는 일을 한곳에 모은다.
  *
  * - 화면은 전시·시설·공휴일 데이터를 직접 읽지 말고 이 파일의 함수만 쓴다.
- *   (getCatalog, getVenues, getVenue, getHolidays, judgeEntry, judgeCatalog, displayLocation, displayVenueName, basisLabel, todayInSeoul)
+ *   (getCatalog, getVenues, getVenue, getHolidays, judgeEntry, judgeCatalog, judgeEntryRanges, judgeCatalogRanges, displayLocation, displayVenueName, basisLabel, todayInSeoul)
  * - 화면 표시에는 entry.venue(시설 파일 원본)와 entry.exhibition을 쓴다.
  *   entry.resolved는 판정에만 쓴다. (basis가 'exhibition'이면 resolved.venue의 이름·좌표는 빈 값·NaN이다)
- * - 판정은 judgeEntry / judgeCatalog로 한다. { result: 'unknown', reasons: [] }를 화면에서 직접 만들지 않는다.
+ * - 판정은 judgeEntry / judgeCatalog / judgeEntryRanges / judgeCatalogRanges로 한다. { result: 'unknown', reasons: [] }를 화면에서 직접 만들지 않는다.
  */
 import type { Exhibition, JudgeResult, Venue } from '../types';
 import { matchVenue, type MatchVenueResult, type VenueLinks } from '../engine/matchVenue';
 import {
   judgeResolved,
   resolveSchedule,
+  venueForDate,
   type Mismatch,
   type ResolveOptions,
   type ResolveResult,
 } from '../engine/resolveSchedule';
+import { findStartCandidates } from '../engine/slots';
 import { loadBundledExhibitions } from './manualExhibitions';
 import holidaysJson from '../../data/holidays/holidays.json';
 
@@ -37,6 +39,18 @@ export interface CatalogQuery {
 export interface JudgedEntry {
   entry: CatalogEntry;
   result: JudgeResult;
+}
+
+export interface RecommendedEntry {
+  date: string;
+  time: string;
+}
+
+export interface JudgedRangesEntry extends JudgedEntry {
+  /** 종합 판정에 사용한 시간대. 상세 화면에 전달한다. */
+  query: CatalogQuery;
+  /** 관람 가능한 입장 시각(최대 3개). 날짜·시각 순이다. */
+  recommended: RecommendedEntry[];
 }
 
 export interface MismatchReportRow {
@@ -103,6 +117,55 @@ export function judgeCatalog(
   holidays: string[],
 ): JudgedEntry[] {
   return entries.map((entry) => ({ entry, result: judgeEntry(entry, query, holidays) }));
+}
+
+/**
+ * 카탈로그 항목 하나를 여러 시간대로 판정한다. 시간대는 하나 이상이어야 한다.
+ * - 하나라도 가능이면 가능, 가능이 없고 확인 필요가 있으면 확인 필요, 나머지는 불가다.
+ * - 같은 판정이면 입력 순서상 첫 시간대의 판정과 조건을 쓴다.
+ * - 추천은 가능한 시간대에서만 구하고, 날짜·시각이 같은 후보는 한 번만 센다.
+ */
+export function judgeEntryRanges(
+  entry: CatalogEntry,
+  queries: readonly CatalogQuery[],
+  holidays: string[],
+): JudgedRangesEntry {
+  if (queries.length === 0) throw new Error('시간대가 하나 이상 필요합니다.');
+
+  const judged = queries.map((query) => ({ query, result: judgeEntry(entry, query, holidays) }));
+  const best = judged.find(({ result }) => result.result === 'possible')
+    ?? judged.find(({ result }) => result.result === 'unknown')
+    ?? judged[0];
+  const candidates = new Map<string, RecommendedEntry>();
+
+  for (const { query, result } of judged) {
+    if (result.result !== 'possible') continue;
+    const input = { exhibition: entry.exhibition, date: query.date, holidays };
+    const venue = venueForDate(input, entry.resolved);
+    if (venue === null) continue;
+
+    const slots = findStartCandidates(
+      { ...input, venue },
+      [{ start: query.stayStart, end: query.stayEnd }],
+      (candidate) => judgeResolved(candidate, entry.resolved),
+    );
+    // 30분 단위 후보가 없어도 기존 판정에서 가능한 입장 시각은 남긴다.
+    const times = result.entryTime ? [result.entryTime, ...slots.possible] : slots.possible;
+    for (const time of times) {
+      candidates.set(`${query.date}T${time}`, { date: query.date, time });
+    }
+  }
+
+  const recommended = [...candidates.keys()].sort().slice(0, 3).map((key) => candidates.get(key)!);
+  return { entry, result: best.result, query: best.query, recommended };
+}
+
+export function judgeCatalogRanges(
+  entries: readonly CatalogEntry[],
+  queries: readonly CatalogQuery[],
+  holidays: string[],
+): JudgedRangesEntry[] {
+  return entries.map((entry) => judgeEntryRanges(entry, queries, holidays));
 }
 
 /** 판정 근거를 화면 문구로 바꾼다. */

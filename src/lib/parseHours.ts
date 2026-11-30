@@ -115,18 +115,22 @@ const CLOSURE_ITEM = new RegExp(
     '법정\\s*공휴일|대체\\s*공휴일|공휴일|국경일|신정|구정|설날|설|추석|명절|성탄절|크리스마스|당일|연휴|전날|다음\\s*날|및)+$',
 );
 // 조건부 공휴일 휴관 절. "월요일이 공휴일이면 화요일", "공휴일인 경우, 그 다음날", "(공휴일인 경우 화요일)"
-//   - 앞의 "X요일이·가" 는 조건의 주어라 휴관 요일이 아니다. 캡처 1 은 그 요일 글자(없으면 undefined)
-//     ("토·일요일이" 처럼 목록이면 마지막 요일만 주어로 읽는다. 목록까지 받으면 "매주 월요일, 월요일이 …" 의
-//      앞 월요일까지 주어가 되어 매주 휴관을 놓친다)
+//   - 앞의 "X요일이·가" 는 조건의 주어라 휴관 요일이 아니다. 캡처 1 은 그 요일 글자들(없으면 undefined)
+//     ("토·일요일이", "토/일요일이" 처럼 '·', '/' 로 이은 목록은 목록 전부가 주어다. 쉼표 목록은 받지 않는다.
+//      받으면 "매주 월요일, 월요일이 …" 의 앞 월요일까지 주어가 되어 매주 휴관을 놓친다)
+//   - 주어와 공휴일 사이의 "법정", "대체" 도 조건이다 ("일요일이 법정공휴일일 때 휴관")
 //   - 캡처 2 는 조건 뒤에서 휴관 말 앞까지. 여기에 다른 날("화요일", "다음날", "익일", "평일")이 있으면 그날만 쉰다는 조건이다
 //   - 조건이 괄호 안에 있고 휴관 말이 괄호 밖이면 닫는 괄호 하나까지 본다. 괄호 뒤에 다른 말이 있으면 조건 절이 아니다
 //     ("(공휴일인 경우 개관) 화요일 휴관" 의 화요일은 그대로 닫는다)
 const CONDITIONAL_HOLIDAY =
-  /(?:([월화수목금토일])\s*(?:요일)?\s*[이가]\s*)?공휴일\s*(?:이면|인\s*경우|일\s*경우|일\s*때|인\s*때|과\s*겹치(?:면|는\s*경우))\s*,?([^,/()（）※\n]*)[)）]?\s*$/;
+  /(?:((?:[월화수목금토일]\s*(?:요일)?\s*[·/]\s*)*[월화수목금토일])\s*(?:요일)?\s*[이가]\s*(?:법정|대체)?\s*)?공휴일\s*(?:이면|인\s*경우|일\s*경우|일\s*때|인\s*때|과\s*겹치(?:면|는\s*경우))\s*,?([^,/()（）※\n]*)[)）]?\s*$/;
 const OTHER_DAY = /다음|익일|이튿날|평일|대체|그\s*(?:후|뒤)|[월화수목금토일]\s*요일|(?:^|[^가-힣])[월화수목금토일]\s*$/;
 // 조건 뒤가 여는 말이면 공휴일에는 연다는 뜻이다. "매주 월요일(공휴일인 경우 개관) 휴관"
-//   "운영하지 않고", "개관 안 함" 처럼 부정이 붙으면 여는 말이 아니다(공휴일 휴관으로 읽는다)
-const OPEN_WORD = /(?:개관|개방|운영|정상|엽니다|연다)(?!\s*(?:하지|않|안\s*함|안\s*합|중단|불가))/;
+//   "운영하지 않고", "정상 운영하지 않고", "개관 안 함" 처럼 부정이 붙으면 여는 말이 아니다(공휴일 휴관으로 읽는다).
+//   부정은 조건 뒤 전체에서 찾는다. 여는 말 바로 뒤만 보면 "정상 운영하지" 의 '정상' 에서 여는 말로 읽힌다
+const OPEN_WORD = /개관|개방|운영|정상|엽니다|연다/;
+const NOT_OPEN = /하지|않|안\s*함|안\s*합|중단|불가|미\s*운영|미\s*개관/;
+const isOpenWord = (s: string) => OPEN_WORD.test(s) && !NOT_OPEN.test(s);
 // 성탄절은 양력 날짜가 정해져 있어 이름만 적혀도 12월 25일로 닫는다
 const CHRISTMAS = /성탄절|크리스마스/;
 
@@ -517,6 +521,28 @@ const PERIOD_SPAN = new RegExp(
   'g',
 );
 
+/** 'YYYY-MM-DD' 부터 to(그날까지, 없으면 끝없음)까지의 기간 */
+interface DateWindow {
+  from: string;
+  to?: string;
+}
+
+/** splitPeriodClauses 가 떼어낸 "N일부터" 절 하나 */
+interface PeriodClause {
+  /** 기간 시작. 해는 괄호 요일이 맞는 가장 이른 해, 요일이 없거나 안 맞으면 시작 연도 */
+  from: string;
+  to?: string;
+  clause: string;
+  /**
+   * 해마다의 후보 기간. 이른 순. (8) 단계가 전시 기간(span)과 맞춰 이 중에서 고른다.
+   * 연도가 적혔거나 괄호 요일이 맞는 해가 하나면 [from~to] 하나다. 요일이 여러 해와 맞으면 그 해들,
+   * 요일이 없거나 안 맞으면 전시 기간(span)을 받았을 때만 후보 해 전부(받지 않았으면 예전처럼 시작 연도 하나)
+   */
+  windows: DateWindow[];
+  /** 연도가 적혔거나 괄호 요일이 맞는 해가 하나뿐이라 해가 정해졌는지 */
+  fixed: boolean;
+}
+
 /**
  * "9.15.(화)부터 ...", "2024년 4월 12일(금)부터 ..." 처럼
  * 어느 날짜부터 일정이 바뀌는 절을 떼어낸다.
@@ -527,9 +553,10 @@ const PERIOD_SPAN = new RegExp(
 function splitPeriodClauses(
   text: string,
   year: number,
-  endYear?: number,
-): { baseText: string; clauses: Array<{ from: string; to?: string; clause: string }> } {
-  const clauses: Array<{ from: string; to?: string; clause: string }> = [];
+  endYear: number | undefined,
+  span: ExhibitionSpan | undefined,
+): { baseText: string; clauses: PeriodClause[] } {
+  const clauses: PeriodClause[] = [];
   let baseText = text;
   const ymd = ymdString;
 
@@ -540,38 +567,138 @@ function splitPeriodClauses(
   for (const m of text.matchAll(pattern)) {
     const mo = Number(m[2]);
     const d = Number(m[3]);
+    const weekday = m[4] ? KO_TO_DAY[m[4]] : undefined;
     // 괄호 안 요일이 있으면 그 요일이 맞는 가장 이른 해를 고른다. "1.5(월)부터" 는 12월 시작 전시라면 다음 해다.
     //   요일이 없거나 어느 해와도 안 맞으면 예전처럼 시작 연도로 본다
-    const resolved = resolveYears(m[1], mo, d, m[4] ? KO_TO_DAY[m[4]] : undefined, year, endYear);
+    const resolved = resolveYears(m[1], mo, d, weekday, year, endYear);
     if (!resolved) continue;
     const y = Number((resolved.matched[0] ?? resolved.fallback).slice(0, 4));
     if (!isRealDate(y, mo, d)) continue;
 
     let rest = text.slice(m.index + m[0].length);
     let head = m[0];
-    let to: string | undefined;
+    // 시작 해가 fromYear 일 때의 끝 날짜. 끝 날짜가 없으면 undefined
+    let toOf: (fromYear: number) => string | undefined = () => undefined;
     const u = untilDate.exec(rest);
     if (u) {
       const toMo = Number(u[2]);
       const toD = Number(u[3]);
       // 연도가 없고 끝 달이 시작 달보다 앞이면 해를 넘긴 것이다 ("11.1.부터 2.28.까지")
-      const toY = u[1] ? Number(u[1]) : (toMo < mo ? y + 1 : y);
-      if (isRealDate(toY, toMo, toD)) {
-        to = ymd(toY, toMo, toD);
+      const toYearOf = (fromYear: number) => (u[1] ? Number(u[1]) : toMo < mo ? fromYear + 1 : fromYear);
+      if (isRealDate(toYearOf(y), toMo, toD)) {
+        toOf = fromYear => {
+          const toY = toYearOf(fromYear);
+          return isRealDate(toY, toMo, toD) ? ymd(toY, toMo, toD) : undefined;
+        };
         head += u[0];
         rest = rest.slice(u[0].length);
       }
     }
+    const to = toOf(y);
 
     // '부터'(와 끝 날짜) 뒤부터 다음 규칙 경계까지가 그 기간의 설명이다
     const clause = rest.split(/[/;]|※|\*+/)[0];
     if (!clause.trim()) continue;
 
-    clauses.push(to ? { from: ymd(y, mo, d), to, clause } : { from: ymd(y, mo, d), clause });
+    // 기간째 닫을 때 볼 해들. 해가 정해지지 않았으면 (8) 단계가 전시 기간(span)과 맞춰 고른다
+    const fixed = m[1] !== undefined || (weekday !== undefined && resolved.matched.length === 1);
+    const starts = fixed
+      ? [ymd(y, mo, d)]
+      : resolved.matched.length > 1 && weekday !== undefined
+        ? resolved.matched
+        : span
+          ? resolved.all
+          : [ymd(y, mo, d)];
+    const windows: DateWindow[] = [];
+    for (const from of starts) {
+      const windowTo = toOf(Number(from.slice(0, 4)));
+      if (to === undefined) {
+        windows.push({ from });
+        continue;
+      }
+      // 그 해에 끝 날짜가 없거나("2.29.까지"), 끝 날짜만 연도가 적혀 시작보다 앞서는 해는 기간이 아니다
+      if (windowTo === undefined || windowTo < from) continue;
+      windows.push({ from, to: windowTo });
+    }
+
+    clauses.push({ ...(to ? { from: ymd(y, mo, d), to } : { from: ymd(y, mo, d) }), clause, windows, fixed });
     baseText = baseText.replace(head + clause, ' ');
   }
 
   return { baseText, clauses };
+}
+
+const YMD = /^\d{4}-\d{2}-\d{2}$/;
+
+// "N일부터" 뒤 절이 그 날부터 통째로 닫는다는 말인지. "12.1.(화)부터 휴관", "1.5.부터 임시 휴관"
+//   "휴관일 변경", "휴관 없이 운영", "휴관하지 않음", "휴관 종료", "휴관 해제", "휴관이 끝나고" 처럼
+//   휴관 말 뒤에 다른 뜻이 붙으면 기간째 닫는 것이 아니다
+const CLOSED_PERIOD_HEAD =
+  /^\s*(?:임시\s*|전면\s*|장기\s*)?(?:휴관|휴무)(?!\s*(?:일|요일|없|않|하지|변경|안내|시간|종료|해제|마감|(?:이|가)?\s*끝))/;
+// 휴관 말 뒤에 요일 규칙이 오면 휴관 요일이 바뀐다는 안내다. "12.1.부터 휴관: 매주 화요일", "휴관(매주 화요일)"
+const WEEKDAY_RULE = /매주|매월|격주|[월화수목금토일]\s*요일|[:：]\s*[월화수목금토일](?![가-힣])/;
+
+function isClosedPeriodClause(clause: string): boolean {
+  if (!CLOSED_PERIOD_HEAD.test(clause)) return false;
+  // 날짜에 붙은 요일("12.15.(화) 재개관")은 요일 규칙이 아니다
+  return !WEEKDAY_RULE.test(clause.replace(CLOSED_PERIOD_HEAD, '').replace(DATED_WEEKDAY, '$1 '));
+}
+
+// 다시 여는 말. "재개관", "정상 운영", "운영 재개"
+const REOPEN_WORD = /재\s*개관|재\s*개장|재\s*오픈|다시\s*(?:개관|문을?\s*엽|운영)|운영\s*재개|정상\s*(?:운영|개관)/;
+// 날짜 + 다시 여는 말. "12.15.(화) 재개관", "12월 15일 정상 운영", "2027.1.5.부터 재개관"
+const REOPEN_DATE = new RegExp(
+  String.raw`(?:(\d{4})\s*[.년-]\s*)?(\d{1,2})\s*[.월-]\s*(\d{1,2})\s*[.일]?\s*(?:\(\s*[월화수목금토일](?:요일)?\s*\))?\s*(?:부터\s*)?(?:` +
+    REOPEN_WORD.source +
+    ')',
+);
+
+/**
+ * 기간째 닫는 절 안에 적힌 재개관. 휴관을 그 전날까지로 줄이려고 쓴다.
+ *   "12.1.(화)부터 휴관, 12.15.(화) 재개관" → 12.15 (쉼표는 절 경계가 아니라 같은 절에 들어온다)
+ * reopenOf(from): 휴관이 from 에 시작할 때 다시 여는 날. 연도가 없으면 from 뒤에 오는 가장 이른 그 날짜
+ * mentioned: 날짜 없이 다시 연다는 말만 있는지("휴관 후 재개관"). 언제 끝나는지 몰라 확실한 휴관으로 쓰지 않는다
+ */
+function readReopen(clause: string): { reopenOf: ((from: string) => string | undefined) | null; mentioned: boolean } {
+  const m = REOPEN_DATE.exec(clause);
+  if (!m) return { reopenOf: null, mentioned: REOPEN_WORD.test(clause) };
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const reopenOf = (from: string) => {
+    const fromYear = Number(from.slice(0, 4));
+    const y = m[1] ? Number(m[1]) : ymdString(fromYear, mo, d) > from ? fromYear : fromYear + 1;
+    if (!isRealDate(y, mo, d)) return undefined;
+    const date = ymdString(y, mo, d);
+    return date > from ? date : undefined;
+  };
+  return { reopenOf, mentioned: true };
+}
+
+/**
+ * 기간째 닫는 후보 기간이 전시 기간에 걸리는지. span 이 없으면 늘 true.
+ * - 전시가 끝난 뒤에 시작하는 기간은 상관없다
+ * - 전시 시작 전에 끝나는 기간도 상관없다. 끝 날짜가 없는 기간이 전시 시작 전에 시작했다면 전시가 처음부터
+ *   닫혀 있었다는 말이 되어 맞지 않으므로 쓰지 않는다("1.5.부터 휴관" 은 11월에 시작한 전시라면 다음 해 1월 5일이다)
+ */
+function windowInSpan(w: DateWindow, span: ExhibitionSpan | undefined): boolean {
+  const { start, end } = spanDates(span);
+  if (start !== undefined && (w.to !== undefined ? w.to < start : w.from < start)) return false;
+  if (end !== undefined && w.from > end) return false;
+  return true;
+}
+
+/** 후보 기간이 전시 기간 안에서 시작하는지. span 이 없으면 늘 true. 휴관이 아닌 "N일부터" 절의 해를 고를 때 쓴다 */
+function startsInSpan(w: DateWindow, span: ExhibitionSpan | undefined): boolean {
+  const { start, end } = spanDates(span);
+  return (start === undefined || w.from >= start) && (end === undefined || w.from <= end);
+}
+
+/** span 중 YYYY-MM-DD 꼴인 것만 */
+function spanDates(span: ExhibitionSpan | undefined): { start?: string; end?: string } {
+  return {
+    start: span?.start && YMD.test(span.start) ? span.start : undefined,
+    end: span?.end && YMD.test(span.end) ? span.end : undefined,
+  };
 }
 
 /**
@@ -788,9 +915,10 @@ function candidateYears(year: number, endYear?: number): number[] {
 }
 
 /**
- * 괄호 안 요일에 맞는 해를 고른다. 연도가 적혀 있으면 그대로 쓴다.
- * 요일이 맞는 해(matched)와, 어느 해도 안 맞을 때 쓸 시작 연도 쪽 날짜(fallback)를 돌려준다.
- * 날짜가 어느 해에도 없으면("2.30") null
+ * 괄호 안 요일에 맞는 해를 고른다. 연도가 적혀 있으면 그 해만 본다.
+ * 요일이 맞는 해(matched)와, 어느 해도 안 맞을 때 쓸 시작 연도 쪽 날짜(fallback), 날짜가 있는 후보 해 전부(all)를
+ * 돌려준다. 요일이 없으면 matched 는 all 과 같다. 날짜가 어느 해에도 없으면("2.30") null
+ * 연도가 적혀 있어도 요일이 안 맞으면 matched 는 비어 있다. "2026-11-21(월)" 은 날짜와 요일 중 어느 쪽이 틀렸는지 모른다
  */
 function resolveYears(
   explicitYear: string | undefined,
@@ -799,11 +927,15 @@ function resolveYears(
   weekday: Weekday | undefined,
   year: number,
   endYear?: number,
-): { matched: string[]; fallback: string } | null {
+): { matched: string[]; fallback: string; all: string[] } | null {
   const years = (explicitYear ? [Number(explicitYear)] : candidateYears(year, endYear)).filter(y => isRealDate(y, mo, d));
   if (years.length === 0) return null;
-  const matched = explicitYear || !weekday ? years : years.filter(y => weekdayOfYmd(y, mo, d) === weekday);
-  return { matched: matched.map(y => ymdString(y, mo, d)), fallback: ymdString(years[0], mo, d) };
+  const matched = !weekday ? years : years.filter(y => weekdayOfYmd(y, mo, d) === weekday);
+  return {
+    matched: matched.map(y => ymdString(y, mo, d)),
+    fallback: ymdString(years[0], mo, d),
+    all: years.map(y => ymdString(y, mo, d)),
+  };
 }
 
 /**
@@ -815,20 +947,38 @@ function resolveYears(
  * dates: 요일이 맞는 날짜 전부. 여러 해가 맞을 수 있다(기간이 긴 전시).
  *   비었으면 요일이 어느 해와도 안 맞는 것이다. 날짜나 요일 중 하나가 틀렸으므로
  *   호출하는 쪽은 휴관이면 그 요일을 매주 닫고 fallback(시작 연도 쪽 날짜)도 닫는다.
- * 연도가 적힌 날짜는 적힌 대로 쓴다.
+ * 연도가 적힌 날짜는 그 해만 보지만 요일은 똑같이 맞춰 본다. "2026-11-21(월) 휴관" 의 dates 는 비어 있다
+ *   (2026-11-21 은 토요일). 연도가 적혔다고 요일을 안 보면 '(월)' 이 지워져 매주 월요일이 틀린 "가능"이 된다.
+ *   explicitYear 는 연도가 적혔는지. 그날 시간을 바꾸는 예외는 연도가 적혔으면 요일이 안 맞아도 그 날짜에 넣는다
  * hyphen: "2026-11-21(토)" 꼴로 읽은 날짜. 휴관 날짜로만 쓴다(아래 hyphenPattern 설명)
  */
 function readExceptionDates(
   text: string,
   year: number,
   endYear?: number,
-): Array<{ dates: string[]; fallback: string; raw: string; weekday: Weekday; hyphen: boolean }> {
-  const found: Array<{ index: number; dates: string[]; fallback: string; raw: string; weekday: Weekday; hyphen: boolean }> = [];
+): Array<{ dates: string[]; fallback: string; raw: string; weekday: Weekday; hyphen: boolean; explicitYear: boolean }> {
+  const found: Array<{
+    index: number;
+    dates: string[];
+    fallback: string;
+    raw: string;
+    weekday: Weekday;
+    hyphen: boolean;
+    explicitYear: boolean;
+  }> = [];
   const read = (m: RegExpMatchArray, hyphen: boolean) => {
     const weekday = KO_TO_DAY[m[4]];
     const resolved = resolveYears(m[1], Number(m[2]), Number(m[3]), weekday, year, endYear);
     if (!resolved) return;
-    found.push({ index: m.index ?? 0, dates: resolved.matched, fallback: resolved.fallback, raw: m[0], weekday, hyphen });
+    found.push({
+      index: m.index ?? 0,
+      dates: resolved.matched,
+      fallback: resolved.fallback,
+      raw: m[0],
+      weekday,
+      hyphen,
+      explicitYear: m[1] !== undefined,
+    });
   };
   // "11.17(화)", "10월 11일(토)", "4/13(월)" 세 형식을 받는다. 괄호 안은 "(금요일)" 이어도 된다
   // 연도도 "2025/12/27(토)" 처럼 빗금으로 적을 수 있다. 빼먹으면 기본 연도가 붙어 엉뚱한 해가 된다
@@ -841,7 +991,14 @@ function readExceptionDates(
   for (const m of text.matchAll(hyphenPattern)) read(m, true);
   return found
     .sort((a, b) => a.index - b.index)
-    .map(f => ({ dates: f.dates, fallback: f.fallback, raw: f.raw, weekday: f.weekday, hyphen: f.hyphen }));
+    .map(f => ({
+      dates: f.dates,
+      fallback: f.fallback,
+      raw: f.raw,
+      weekday: f.weekday,
+      hyphen: f.hyphen,
+      explicitYear: f.explicitYear,
+    }));
 }
 
 /**
@@ -899,9 +1056,19 @@ function readUntilTime(tail: string): string | null {
  * @param year 연도 없이 적힌 날짜("11.17(화)")를 찾기 시작할 연도 (보통 전시 시작 연도)
  * @param endYear 전시 종료 연도. 주면 year~endYear(최대 30년) 중 괄호 안 요일이 맞는 해를 찾고,
  *   안 주면 year 와 다음 해만 본다. 요일 없이 적힌 휴관 날짜("1월 1일")는 지금처럼 year·다음 해만 닫는다
+ * @param span 전시 시작일·종료일(YYYY-MM-DD). 연도 없는 "N일부터" 절("1.5.부터 휴관", "1.20.부터 금 21:00까지")의
+ *   해를 고를 때만 쓴다. 휴관이 아닌 절은 전시 기간 안에서 시작하는 해, 기간째 닫는 절은 전시 기간에 걸리는 해로 본다
+ *   (여럿이면 가장 이른 해로 periods 를 만들고 closureNotes 의 uncertainPeriods 로 알린다).
+ *   안 주면 예전처럼 시작 연도(괄호 요일이 맞으면 그 해)로 본다
  */
-export function parseHours(raw: string, year: number, endYear?: number): ParsedOperatingHours {
-  return parseInto(raw, year, endYear, null);
+export function parseHours(raw: string, year: number, endYear?: number, span?: ExhibitionSpan): ParsedOperatingHours {
+  return parseInto(raw, year, endYear, span, null);
+}
+
+/** 전시 기간. YYYY-MM-DD. 모르는 쪽은 비워 둔다 */
+export interface ExhibitionSpan {
+  start?: string;
+  end?: string;
 }
 
 /**
@@ -951,9 +1118,20 @@ export interface ClosureNotes {
   afterHoliday: Weekday[];
   /**
    * "12.1.(화)부터 휴관", "12.1.(화)부터 12.31.(목)까지 휴관" 처럼 원문이 통째로 닫은 기간. YYYY-MM-DD, to 는 그날까지.
-   * 뒤에 다른 "N일부터" 절이 있으면 그 전날까지로 줄인다(다시 여는 안내일 수 있다). 엔진은 확실한 휴관으로 본다
+   * 뒤에 다른 "N일부터" 절이 있으면 그 전날까지로 줄인다(다시 여는 안내일 수 있다). 엔진은 확실한 휴관으로 본다.
+   * 해가 하나로 정해지고 전시 기간에 걸리는 것만 넣는다(연도가 적혔거나, 괄호 요일이 맞는 해나 전시 기간에 걸리는 해가 하나).
+   * 같은 절의 재개관 날짜("12.1.(화)부터 휴관, 12.15.(화) 재개관")가 있으면 그 전날까지다
    */
   closedPeriods: Array<{ from: string; to?: string }>;
+  /**
+   * 원문이 통째로 닫은 기간이지만 확실한 휴관으로 쓰기 어려운 것. 이른 순.
+   *   - 어느 해인지 못 정함: 상설전의 "12.1.(화)부터 휴관"(2020·2026·2037년 12월 1일이 모두 화요일),
+   *     두 해에 걸친 전시의 "12.1.부터 휴관". 후보 해마다 하나씩
+   *   - 해는 정해졌지만 전시 기간에 안 걸림: 11월 시작 전시의 "1.5.(월)부터 휴관"(2026-01-05 만 월요일)
+   *   - 날짜 없이 다시 연다는 말이 있음: "12.1.(화)부터 휴관 후 재개관"
+   * 해석 결과 periods 에는 가장 이른 후보만 들어간다. 엔진은 이 안의 날을 "확인 필요"로 둔다
+   */
+  uncertainPeriods: Array<{ from: string; to?: string }>;
 }
 
 /** parseInto 가 (4) 휴관 단계와 (8) 기간 단계에서 채운다. closureNotes 만 쓴다 */
@@ -967,22 +1145,26 @@ interface ClosureCollector {
   // 주어 요일 없이 적은 조건부 휴관이 있었는지("공휴일인 경우 다음날 휴관")
   afterHolidayNoSubject: boolean;
   closedPeriods: Array<{ from: string; to?: string }>;
+  uncertainPeriods: Array<{ from: string; to?: string }>;
 }
 
 /**
  * parseHours 와 같은 규칙으로 읽은 휴관 말의 종류(ClosureNotes). 순수 함수다.
- * year, endYear 는 parseHours 와 같은 값을 준다. 해석기가 unknown 으로 끝나는 문구는 모두 비어 있다.
+ * year, endYear, span 은 parseHours 와 같은 값을 준다. 해석기가 unknown 으로 끝나는 문구는 모두 비어 있다.
  */
-export function closureNotes(raw: string, year: number, endYear?: number): ClosureNotes {
+export function closureNotes(raw: string, year: number, endYear?: number, span?: ExhibitionSpan): ClosureNotes {
   const out: ClosureCollector = {
     closed: new Set(),
     dated: new Set(),
     afterHoliday: new Set(),
     afterHolidayNoSubject: false,
     closedPeriods: [],
+    uncertainPeriods: [],
   };
-  const parsed = parseInto(raw, year, endYear, out);
-  if (parsed.scheduleType !== 'scheduled') return { explicit: [], uncertain: [], afterHoliday: [], closedPeriods: [] };
+  const parsed = parseInto(raw, year, endYear, span, out);
+  if (parsed.scheduleType !== 'scheduled') {
+    return { explicit: [], uncertain: [], afterHoliday: [], closedPeriods: [], uncertainPeriods: [] };
+  }
   // 휴관으로 읽었어도 해석 결과에서 그 요일이 열려 있으면 넣지 않는다 (지금 규칙으로는 없지만 결과와 어긋나지 않게)
   const closedInResult = (d: Weekday) => parsed.weekdays[d]?.isOpen === false;
   const explicit = ORDER.filter(d => out.closed.has(d) && closedInResult(d));
@@ -995,6 +1177,7 @@ export function closureNotes(raw: string, year: number, endYear?: number): Closu
     uncertain: ORDER.filter(d => out.dated.has(d) && !out.closed.has(d) && closedInResult(d)),
     afterHoliday: ORDER.filter(d => out.afterHoliday.has(d)),
     closedPeriods: out.closedPeriods,
+    uncertainPeriods: out.uncertainPeriods,
   };
 }
 
@@ -1010,6 +1193,7 @@ function parseInto(
   raw: string,
   year: number,
   endYear: number | undefined,
+  span: ExhibitionSpan | undefined,
   notesOut: ClosureCollector | null,
 ): ParsedOperatingHours {
   const text = normalize(raw || '');
@@ -1044,7 +1228,7 @@ function parseInto(
   const exceptions: ParsedOperatingHours['exceptions'] = [];
 
   // "N일부터 일정이 바뀐다"는 절을 떼어낸다. 기본 일정은 그 절 없이 읽는다
-  const { baseText, clauses: periodClauses } = splitPeriodClauses(text, year, endYear);
+  const { baseText, clauses: periodClauses } = splitPeriodClauses(text, year, endYear, span);
 
   // (2) 특정 날짜 예외를 먼저 떼어낸다. 남은 문구가 요일 규칙이 된다.
   //    먼저 떼지 않으면 (3)에서 "11.17" 의 숫자를 시각으로 착각할 수 있다.
@@ -1104,8 +1288,10 @@ function parseInto(
     if (range || until) closureText = closureText.replace(found.raw, ' ');
     // 여는 시간을 바꾸는 예외는 날짜가 하나로 정해질 때만 넣는다.
     //   요일이 안 맞거나 여러 해가 맞으면 엉뚱한 날을 열 수 있다. 시간 구간은 위에서 이미 지웠다
-    if (found.dates.length !== 1) continue;
-    const date = found.dates[0];
+    //   연도까지 적힌 날짜는 요일이 안 맞아도 예전처럼 그 날짜에 넣는다("2026.11.21(월) 10:00~13:00" 은 11/21)
+    const dates = found.dates.length === 0 && found.explicitYear ? [found.fallback] : found.dates;
+    if (dates.length !== 1) continue;
+    const date = dates[0];
     if (range) {
       exceptions.push({ date, schedule: { isOpen: true, intervals: [range] } });
     } else if (until) {
@@ -1301,11 +1487,17 @@ function parseInto(
     if (conditional) {
       const head = before.slice(0, conditional.index);
       const otherDay = OTHER_DAY.test(conditional[2]);
-      before = otherDay || OPEN_WORD.test(conditional[2]) ? head : `${head} 공휴일 `;
+      before = otherDay || isOpenWord(conditional[2]) ? head : `${head} 공휴일 `;
       if (otherDay && notesOut) {
         // 주어 요일이 없으면("공휴일인 경우 다음날") 매주 휴관 요일이 주어다. closureNotes 가 채운다
-        if (conditional[1]) notesOut.afterHoliday.add(KO_TO_DAY[conditional[1]]);
-        else notesOut.afterHolidayNoSubject = true;
+        if (conditional[1]) {
+          // "토요일·일" 의 '요일' 에 든 '일' 을 일요일로 읽지 않게 먼저 지운다
+          for (const ch of conditional[1].replace(/요일/g, '').match(/[월화수목금토일]/g) ?? []) {
+            notesOut.afterHoliday.add(KO_TO_DAY[ch]);
+          }
+        } else {
+          notesOut.afterHolidayNoSubject = true;
+        }
       }
     }
     // 20자 안이라도 휴관 목록이 아닌 앞쪽 안내는 뗀다 ("토·일 야간개관 운영, 월 휴관" -> "월")
@@ -1381,24 +1573,68 @@ function parseInto(
 
   // (8) "N일부터" 절을 기본 일정 위에 얹어 periods 를 만든다.
   //    그 날짜 이후를 판정할 때는 weekdays 대신 이쪽을 봐야 한다
+  //    해가 정해지지 않은 절(연도가 없고 괄호 요일이 맞는 해가 하나가 아님)은 전시 기간(span)과 맞춰 해를 고른다
+  //    - 휴관이 아닌 절("1.20.부터 금 21:00까지")은 전시 기간 안에서 시작하는 가장 이른 후보.
+  //      없으면 예전처럼 시작 연도로 본다(전시 시작 전에 바뀐 일정이 지금도 이어진다)
+  //    - 기간째 닫는 절("12.1.부터 휴관")은 전시 기간에 걸리는 후보만 남긴다. 하나면 그 해로 닫는다
+  //      ("1.5.부터 휴관" 은 11월에 시작한 전시라면 다음 해). 여럿이면 가장 이른 해로 periods 를 만들되
+  //      확실한 휴관(closedPeriods)으로 알리지 않고 후보 모두를 uncertainPeriods 로 알린다(엔진이 "확인 필요"로 둔다).
+  //      하나도 없으면 그 휴관은 전시 기간과 상관없으므로 넣지 않는다
+  //    - 해가 정해진 휴관도 전시 기간에 안 걸리면 uncertainPeriods 다. "1.5.(월)부터 휴관" 이 11월 시작 전시에서
+  //      2026-01-05 로만 맞으면 전시가 처음부터 닫혀 있었다는 말이 되어, 확실한 "불가"로 쓰기에는 맞지 않는다
+  //    - 같은 절에 재개관 날짜가 있으면 그 전날까지 닫는다("12.1.(화)부터 휴관, 12.15.(화) 재개관").
+  //      날짜 없이 다시 연다는 말만 있으면("휴관 후 재개관") 언제 끝나는지 몰라 uncertainPeriods 다
+  const planned = periodClauses.flatMap(c => {
+    if (!isClosedPeriodClause(c.clause)) {
+      const picked = c.fixed ? undefined : c.windows.find(w => startsInSpan(w, span));
+      return [{ c, closed: false, uncertain: false, windows: [picked ?? { from: c.from, to: c.to }] }];
+    }
+    const inSpan = c.windows.filter(w => windowInSpan(w, span));
+    if (c.fixed) return [{ c, closed: true, uncertain: inSpan.length === 0, windows: c.windows }];
+    if (inSpan.length === 0) return [];
+    return [{ c, closed: true, uncertain: inSpan.length > 1, windows: inSpan }];
+  });
+  // 뒤에 다른 "N일부터" 절이 있으면 그 전날까지만 닫는다 ("12.1.부터 휴관 / 12.15.부터 정상 운영").
+  //   뒤 절이 기본 일정과 같아 periods 에 들어가지 않아도 휴관 기간이 끝나도록 to 를 줄인다.
+  //   다른 절은 실제로 쓰는 시작일만 본다. 쓰지 않는 해의 후보로 자르면 휴관일이 틀린 "가능"이 된다
+  const cutTo = (self: PeriodClause, w: DateWindow): string | undefined => {
+    const next = planned
+      .filter(p => p.c !== self)
+      .map(p => p.windows[0].from)
+      .filter(f => f > w.from)
+      .sort()[0];
+    const cut = next ? previousYmd(next) : undefined;
+    return w.to !== undefined && cut !== undefined ? (w.to < cut ? w.to : cut) : (w.to ?? cut);
+  };
   const periods: NonNullable<ParsedOperatingHours['periods']> = [];
-  for (const { from, to, clause } of periodClauses) {
+  for (const { c, closed, uncertain, windows } of planned) {
+    const { clause } = c;
+    // 같은 절에 적힌 재개관으로 줄인 끝 날짜
+    const reopen = closed ? readReopen(clause) : null;
+    const endOf = (w: DateWindow): string | undefined => {
+      const cut = cutTo(c, w);
+      const reopenAt = reopen?.reopenOf?.(w.from);
+      if (reopenAt === undefined) return cut;
+      const before = previousYmd(reopenAt);
+      return cut !== undefined && cut < before ? cut : before;
+    };
+    const from = windows[0].from;
+    let until = windows[0].to;
     const changed = Object.fromEntries(
       ORDER.map(d => [d, { ...weekdays[d], intervals: weekdays[d].intervals.map(iv => ({ ...iv })) }]),
     ) as Record<Weekday, DaySchedule>;
 
     applyExtensions(changed, clause);
-    let until = to;
     // "12.1.(화)부터 휴관" 처럼 요일 없이 그 날부터 닫는 경우는 모든 요일을 닫는다
-    //   "휴관일 변경", "휴관 없이 운영", "휴관하지 않음" 처럼 휴관 말 뒤에 다른 뜻이 붙으면 기간째 닫는 것이 아니다
-    if (/^\s*(?:임시\s*|전면\s*|장기\s*)?(?:휴관|휴무)(?!\s*(?:일|요일|없|않|하지|변경|안내|시간))/.test(clause)) {
+    if (closed) {
       for (const d of ORDER) changed[d] = emptyDay();
-      // 뒤에 다른 "N일부터" 절이 있으면 그 전날까지만 닫는다 ("12.1.부터 휴관 / 12.15.부터 정상 운영").
-      //   뒤 절이 기본 일정과 같아 periods 에 들어가지 않아도 휴관 기간이 끝나도록 to 를 줄인다
-      const next = periodClauses.map(c => c.from).filter(f => f > from).sort()[0];
-      const cut = next ? previousYmd(next) : undefined;
-      until = to !== undefined && cut !== undefined ? (to < cut ? to : cut) : (to ?? cut);
-      notesOut?.closedPeriods.push(until !== undefined ? { from, to: until } : { from });
+      until = endOf(windows[0]);
+      const sure = !uncertain && windows.length === 1 && !(reopen?.mentioned && !reopen.reopenOf);
+      const list = sure ? notesOut?.closedPeriods : notesOut?.uncertainPeriods;
+      for (const w of windows) {
+        const wTo = endOf(w);
+        list?.push(wTo !== undefined ? { from: w.from, to: wTo } : { from: w.from });
+      }
     }
     // "N일부터 월요일 휴관" 처럼 닫는 경우
     for (const m of clause.matchAll(/([월화수목금토일])\s*(?:요일)?[^가-힣]{0,4}(?:휴관|휴무)/g)) {

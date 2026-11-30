@@ -713,7 +713,7 @@ describe('F-05 판정 시나리오', () => {
 
   describe('추가: 읽지 못한 회차 문구·원문이 명시한 휴관 요일 (judgeResolved, useExhibitionHours: true)', () => {
     /**
-     * 운영시간은 수집 스크립트처럼 parseHours(원문, 시작 연도, 종료 연도)로 만든다.
+     * 운영시간은 수집 스크립트처럼 parseHours(원문, 시작 연도, 종료 연도, { 시작일, 종료일 })로 만든다.
      * 2026-11-16 월(평일), 2026-11-18 수, 2026-11-23 월(이 파일의 가상 공휴일).
      */
     const ON = { useExhibitionHours: true };
@@ -730,7 +730,8 @@ describe('F-05 판정 시나리오', () => {
       stayEnd: string,
       options = ON,
     ) => {
-      const exhibition = { ...BASE_EXHIBITION, hoursText, operatingHours: parseHours(hoursText, 2026, 2027) };
+      const span = { start: BASE_EXHIBITION.start, end: BASE_EXHIBITION.end };
+      const exhibition = { ...BASE_EXHIBITION, hoursText, operatingHours: parseHours(hoursText, 2026, 2027, span) };
       return judgeResolved(
         { exhibition, date, stayStart, stayEnd, holidays: HOLIDAYS },
         resolveSchedule(venue, exhibition.operatingHours, options),
@@ -932,6 +933,115 @@ describe('F-05 판정 시나리오', () => {
         expect(textRun(OPEN_MONDAY, text, '2026-12-16', '14:00', '16:00')).toMatchObject({ result: 'possible', basis: 'merged' });
         // 시설이 없어도 다시 연 뒤는 전시 문구대로 가능 (휴관 기간이 12/14에 끝난다)
         expect(textRun(null, text, '2026-12-16', '14:00', '16:00')).toMatchObject({ result: 'possible', basis: 'exhibition' });
+      });
+    });
+
+    /**
+     * 해석기가 날짜의 해를 잘못 정하던 휴관 말(#92 재리뷰). 전시 기간을 바꿔 가며 본다.
+     * 운영시간은 수집 스크립트처럼 parseHours(원문, 시작 연도, 종료 연도, { start, end })로 만든다.
+     */
+    describe('문제 4: 휴관 날짜의 해 (시설 연결·미연결 모두)', () => {
+      const MISSING = (basis: string) => ({ result: 'unknown', reasons: [REASONS.MISSING_HOURS], basis });
+      const CLOSED_DATE = (basis: string) => ({ result: 'impossible', reasons: [REASONS.CLOSED_DATE], basis });
+      const POSSIBLE = (basis: string) => ({ result: 'possible', basis });
+      const spanRun = (venue: Venue | null, hoursText: string, start: string, end: string, date: string) => {
+        const year = Number(start.slice(0, 4));
+        const endYear = Number(end.slice(0, 4));
+        const exhibition = {
+          ...BASE_EXHIBITION,
+          start,
+          end,
+          hoursText,
+          operatingHours: parseHours(hoursText, year, endYear, { start, end }),
+        };
+        return judgeResolved(
+          { exhibition, date, stayStart: '14:00', stayEnd: '16:00', holidays: HOLIDAYS },
+          resolveSchedule(venue, exhibition.operatingHours, ON),
+        );
+      };
+      /** 시설 연결(merged)·미연결(exhibition) 두 경우를 같이 본다 */
+      const both = (hoursText: string, start: string, end: string, date: string, expected: (basis: string) => object) => {
+        expect(spanRun(OPEN_MONDAY, hoursText, start, end, date)).toMatchObject(expected('merged'));
+        expect(spanRun(null, hoursText, start, end, date)).toMatchObject(expected('exhibition'));
+      };
+
+      it('S61 "2026-11-21(월) 휴관"(연도까지 적었는데 요일이 안 맞음) → 11/21은 불가, 월요일은 확인 필요', () => {
+        for (const text of ['10:00~18:00 / 2026-11-21(월) 휴관', '10:00~18:00 / 2026.11.21(월) 휴관']) {
+          both(text, '2026-11-01', '2027-01-31', '2026-11-21', CLOSED_DATE);
+          for (const date of [MON, '2026-11-30']) both(text, '2026-11-01', '2027-01-31', date, MISSING);
+          // 다른 토요일은 그대로 가능
+          both(text, '2026-11-01', '2027-01-31', '2026-11-28', POSSIBLE);
+        }
+      });
+
+      it('S62 요일 없는 "1.5.부터 휴관" → 전시 시작보다 이르면 다음 해(2027-01-05)부터 불가', () => {
+        const text = '10:00~18:00 / 1.5.부터 휴관';
+        both(text, '2026-11-01', '2027-02-28', '2026-11-17', POSSIBLE);
+        both(text, '2026-11-01', '2027-02-28', '2027-01-06', CLOSED_DATE);
+        // 기간이 정해진 휴관도 전시 시작 전에 끝나면 다음 해로 본다
+        const span = '10:00~18:00 / 1.5.부터 1.20.까지 휴관';
+        both(span, '2026-03-01', '2027-02-28', '2026-11-17', POSSIBLE);
+        both(span, '2026-03-01', '2027-02-28', '2027-01-06', CLOSED_DATE);
+        both(span, '2026-03-01', '2027-02-28', '2027-01-21', POSSIBLE);
+      });
+
+      it('S63 상설전의 "12.1.(화)부터 휴관"(요일 맞는 해가 여럿) → 기간 휴관으로 쓰지 않고 확인 필요', () => {
+        const text = '10:00~18:00 / 12.1.(화)부터 휴관';
+        // 2020·2026·2037·2043·2048년 12월 1일이 모두 화요일이다
+        both(text, '2020-03-01', '2049-12-31', '2026-11-17', MISSING);
+        both(text, '2020-03-01', '2049-12-31', '2026-12-02', MISSING);
+        // 가장 이른 후보(2020-12-01) 전은 그대로 가능
+        both(text, '2020-03-01', '2049-12-31', '2020-11-17', POSSIBLE);
+      });
+
+      it('S64 요일 없는 "12.1.부터 휴관" → 전시 기간에 걸리는 해가 하나면 불가, 여럿이면 확인 필요', () => {
+        const text = '10:00~18:00 / 12.1.부터 휴관';
+        // 2027-12-01은 전시가 끝난 뒤라 2026년 하나뿐
+        both(text, '2026-11-01', '2027-02-28', '2026-11-17', POSSIBLE);
+        both(text, '2026-11-01', '2027-02-28', '2026-12-02', CLOSED_DATE);
+        // 2026·2027년 둘 다 전시 기간 안
+        both(text, '2026-03-01', '2027-12-31', '2026-11-17', POSSIBLE);
+        both(text, '2026-03-01', '2027-12-31', '2026-12-02', MISSING);
+        both(text, '2026-03-01', '2027-12-31', '2027-12-02', MISSING);
+      });
+
+      it('S65 "12.1.(화)부터 휴관, 12.15.(화) 재개관" → 12/14까지만 불가, "휴관 종료"는 휴관이 아니다', () => {
+        const text = '10:00~18:00 / 12.1.(화)부터 휴관, 12.15.(화) 재개관';
+        both(text, '2026-11-01', '2027-02-28', '2026-12-10', CLOSED_DATE);
+        both(text, '2026-11-01', '2027-02-28', '2026-12-20', POSSIBLE);
+        both('10:00~18:00 / 12.1.부터 휴관 종료, 정상 개관', '2026-11-01', '2027-02-28', '2026-12-10', POSSIBLE);
+        // 휴관 요일이 바뀐다는 안내는 그날부터 모든 요일 휴관이 아니다 (12/10 목)
+        both('10:00~18:00 매주 월요일 휴관 / 12.1.부터 휴관: 매주 화요일', '2026-11-01', '2027-02-28', '2026-12-10', POSSIBLE);
+      });
+
+      it('S66 "1.5.(월)부터 휴관"(요일은 2026년에만 맞음) → 11월 시작 전시에서 확실한 불가가 아니라 확인 필요', () => {
+        both('10:00~18:00 / 1.5.(월)부터 휴관', '2026-11-01', '2027-02-28', '2026-11-18', MISSING);
+      });
+
+      it('S67 휴관이 아닌 절의 해: "1.5.부터 휴관 / 1.20.부터 금 21:00까지" → 1/19까지 불가, 1/20부터 연다', () => {
+        const text = '10:00~18:00 / 1.5.부터 휴관 / 1.20.부터 금 21:00까지';
+        both(text, '2026-11-01', '2027-02-28', '2027-01-15', CLOSED_DATE);
+        both(text, '2026-11-01', '2027-02-28', '2027-01-20', POSSIBLE);
+        // 쓰지 않는 해의 후보로 휴관을 자르지 않는다 (2026년 해석이면 2027-11-15도 휴관 기간)
+        both('10:00~18:00 / 11.1.부터 금 21:00까지 / 12.1.부터 휴관', '2026-03-01', '2027-12-31', '2027-11-15', MISSING);
+      });
+    });
+
+    describe('문제 5: 조건부 공휴일 휴관의 주어·부정 (시설 연결·미연결 모두)', () => {
+      it('S68 "공휴일인 경우 정상 운영하지 않고 휴관" → 공휴일은 불가', () => {
+        const text = '10:00~18:00, 공휴일인 경우 정상 운영하지 않고 휴관';
+        expect(textRun(OPEN_MONDAY, text, HOLIDAY_MON, '14:00', '16:00')).toMatchObject({ result: 'impossible', basis: 'merged' });
+        expect(textRun(null, text, HOLIDAY_MON, '14:00', '16:00')).toMatchObject({ result: 'impossible', basis: 'exhibition' });
+      });
+
+      it('S69 "토·일요일이 공휴일인 경우 다음 평일 휴관" → 토요일을 매주 닫지 않는다', () => {
+        const text = '10:00~18:00 매주 월요일 휴관, 토·일요일이 공휴일인 경우 다음 평일 휴관';
+        expect(textRun(OPEN_MONDAY, text, '2026-11-21', '14:00', '16:00')).toMatchObject({ result: 'possible', basis: 'merged' });
+        expect(textRun(null, text, '2026-11-21', '14:00', '16:00')).toMatchObject({ result: 'possible', basis: 'exhibition' });
+        // 매주 월요일은 그대로 휴관
+        expect(textRun(OPEN_MONDAY, text, MON, '14:00', '16:00')).toEqual({
+          result: 'impossible', reasons: [REASONS.CLOSED_WEEKDAY('월')], basis: 'merged',
+        });
       });
     });
   });

@@ -60,7 +60,7 @@ interface TrustedDay {
 /**
  * 요일별 전시 정보. 'closed'는 판정 날짜에 확실히 쉬는 경우(날짜 예외·공휴일 휴관·쉬는 주, 원문이 명시한
  * 휴관 요일·휴관 기간)만. 없으면 "모름".
- * 'unknown'은 원문상 그날 쉴 수도 있는 경우(날짜에 붙은 요일, 공휴일 다음 날 조건부 휴관). "모름"과 달리
+ * 'unknown'은 원문상 그날 쉴 수도 있는 경우(날짜에 붙은 요일, 공휴일 다음 날 조건부 휴관, 해를 못 정한 휴관 기간). "모름"과 달리
  * 시설 시간으로도 채우지 않는다(judge가 운영 시간 정보 없음 → 확인 필요). 판정 날짜에만 쓴다.
  */
 type TrustMap = Partial<Record<Weekday, TrustedDay | 'closed' | 'unknown'>>;
@@ -344,17 +344,19 @@ const notesCache = new Map<string, ClosureNotes>();
 
 /**
  * 전시 원문의 휴관 말 종류(closureNotes). 원문이나 시작 연도가 없으면 null.
- * 수집 스크립트(fetch-exhibitions)가 parseHours에 넘기는 값과 같게: 시작 연도, 종료 연도(없으면 생략)
+ * 수집 스크립트(fetch-exhibitions)가 parseHours에 넘기는 값과 같게: 시작 연도, 종료 연도(없으면 생략),
+ * 전시 기간(시작일·종료일, 기간째 닫는 절의 해를 고를 때 쓴다)
  */
 function notesOf(exhibition: JudgeInput['exhibition']): ClosureNotes | null {
   const text = exhibition.hoursText;
   if (!text || !/^\d{4}/.test(exhibition.start ?? '')) return null;
   const year = Number(exhibition.start.slice(0, 4));
   const endYear = /^\d{4}/.test(exhibition.end ?? '') ? Number(exhibition.end.slice(0, 4)) : undefined;
-  const key = `${year}|${endYear ?? ''}|${text}`;
+  const span = { start: exhibition.start, end: exhibition.end || undefined };
+  const key = `${exhibition.start}|${exhibition.end ?? ''}|${text}`;
   let notes = notesCache.get(key);
   if (!notes) {
-    notes = closureNotes(text, year, endYear);
+    notes = closureNotes(text, year, endYear, span);
     notesCache.set(key, notes);
   }
   return notes;
@@ -408,6 +410,8 @@ function closedPeriodOn(
  *   그날 일정이 기본 요일·기간 일정의 휴관일 때. 그 주의 그 요일이 휴관일일 수 있다
  * - 조건부 휴관("월요일이 공휴일이면 화요일 휴관")이 있고, 바로 앞 공휴일(연휴면 연휴 전체) 중 하루가 조건의
  *   주어 요일(closureNotes의 afterHoliday)일 때. 연휴가 이어지면 쉬는 날이 그 다음 날로 밀리기도 해서 연휴째 본다
+ * - 원문이 기간째 닫았는데 어느 해인지 못 정한 기간(closureNotes의 uncertainPeriods) 중 하나에 들 때.
+ *   상설전의 "12.1.(화)부터 휴관"처럼 후보 해가 여럿이다. 해석 결과가 그날을 열어 두었어도 본다
  * 그날만 따로 적힌 날짜 예외가 있으면 예외를 따른다.
  */
 function mayBeClosedOn(
@@ -420,6 +424,7 @@ function mayBeClosedOn(
   if (!notes) return false;
   const picked = pickDaySchedule(hours, date, holidays);
   if (!picked || picked.source === 'exception') return false;
+  if (notes.uncertainPeriods.some((p) => p.from <= date && (p.to === undefined || date <= p.to))) return true;
   if (notes.afterHoliday.length > 0 && afterHolidayOn(notes.afterHoliday, date, holidays)) return true;
   if (picked.offWeek || picked.schedule.isOpen !== false) return false;
   if (picked.source !== 'weekday' && picked.source !== 'period') return false;
@@ -544,7 +549,8 @@ function judgeWithoutVenue(input: Omit<JudgeInput, 'venue'>, sessionDate: boolea
  * 원문이 기간째 닫은 날("12.1.(화)부터 휴관", closedPeriodOn)도 시설과 관계없이 불가(CLOSED_DATE)다.
  *
  * 플래그가 true이고 원문상 그날 쉴 수도 있으면(mayBeClosedOn: 날짜에 붙은 요일 "21일(토) 휴관"의 토요일,
- * 조건부 휴관 "월요일이 공휴일이면 화요일 휴관"의 월요일 공휴일·연휴 다음 날) 그 요일은 시설 시간으로 채우지 않는다.
+ * 조건부 휴관 "월요일이 공휴일이면 화요일 휴관"의 월요일 공휴일·연휴 다음 날, 해를 못 정한 휴관 기간
+ * 상설전의 "12.1.(화)부터 휴관") 그 요일은 시설 시간으로 채우지 않는다.
  * 시설이 그날 쉬지 않으면 확인 필요(MISSING_HOURS)다. 시설이 있든 없든 같다.
  *
  * 플래그가 true인데 해석기가 문구를 읽지 못했고(hoursUnread) 원문에 입장 회차 말이 있으면

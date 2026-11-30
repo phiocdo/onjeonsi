@@ -463,4 +463,34 @@ describe('parseImport / mergeImport', () => {
     expect(saveArchive(s, merged)).toBe(true);
     expect(loadArchive(s, lookup).data).toEqual(merged);
   });
+
+  it('태그와 카탈로그 밖 전시 사본까지 내보내기 → 가져오기 → 저장 → 읽기가 그대로다 (공유만 꺼진다)', () => {
+    const tagged = { ...validRecord(), tags: ['조용함', '야경'] };
+    const gone = {
+      ...validRecord(),
+      id: 'r2',
+      exhibitionId: 'gone',
+      exhibition: { ...validRecord().exhibition, title: '끝난 전시', venueName: '없어진 시설' },
+      tags: ['재방문'],
+    };
+    const text = JSON.stringify(buildExport({ version: 2, records: [tagged, gone], interests: ['공예'] }, NOW));
+    const value = parsed(text);
+    const expected = [{ ...tagged, shared: false }, { ...gone, shared: false }];
+    expect(value.records).toEqual(expected);
+
+    const s = new MemoryStorage();
+    expect(saveArchive(s, mergeImport(emptyArchive(), value).data)).toBe(true);
+    expect(loadArchive(s, lookup).data).toEqual({ version: 2, records: expected, interests: ['공예'] });
+  });
+
+  it('합친 결과를 저장하지 못하면 저장소는 가져오기 전 그대로다', () => {
+    const s = new MemoryStorage();
+    const before: ArchiveData = { version: 2, records: [validRecord()], interests: ['공예'] };
+    expect(saveArchive(s, before)).toBe(true);
+    const merged = mergeImport(loadArchive(s, lookup).data, parsed(exported([{ ...validRecord(), id: 'r2' }], ['현대미술'])));
+    expect(merged.added).toBe(1);
+    s.fail = true;
+    expect(saveArchive(s, merged.data)).toBe(false);
+    expect(loadArchive(s, lookup).data).toEqual(before);
+  });
 });

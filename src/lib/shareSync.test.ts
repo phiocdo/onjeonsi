@@ -10,7 +10,7 @@ vi.mock('./sharedRatings', () => ({
 vi.mock('./supabase', () => ({ supabase: null }));
 
 import type { VisitRecord } from '../types/records';
-import { ARCHIVE_KEY, emptyArchive, loadArchive, saveArchive, type ArchiveStorage } from './archive';
+import { ARCHIVE_KEY, emptyArchive, loadArchive, mergeImport, parseImport, saveArchive, type ArchiveStorage } from './archive';
 import { deleteMyShared, shareRating, type ShareRatingResult } from './sharedRatings';
 import {
   BACKFILL_KEY,
@@ -142,6 +142,28 @@ describe('planShareSync 태그', () => {
       { type: 'upsert', payload: expect.objectContaining({ exhibitionId: 'ex-1', tags: ['조용함'] }) },
       { type: 'delete', exhibitionId: 'ex-2' },
     ]);
+  });
+});
+
+describe('아카이브 가져오기는 서버에 보내지 않는다', () => {
+  // 화면(Archive.tsx IMPORT)과 같은 순서: parseImport → mergeImport → saveAndSync(전시 id 없이).
+  // 다음에 화면을 열 때 도는 예전 기록 올리기(backfillShared)도 가져온 기록을 올리지 않아야 한다
+  it('파일에서 공유가 켜져 있던 기록도 공유가 꺼진 채 저장되고, 서버 작업이 하나도 생기지 않는다', () => {
+    const file = JSON.stringify({ version: 2, records: [record({ id: 'a', exhibitionId: 'ex-1', shared: true, tags: ['조용함'] })], interests: [] });
+    const parsed = parseImport(file, () => undefined, '2026-11-30');
+    if (!parsed.ok) throw new Error(`가져오기 실패: ${parsed.error}`);
+    const merged = mergeImport(emptyArchive(), parsed.value);
+    expect(merged.added).toBe(1);
+
+    const submit = vi.fn<(job: ShareJob) => void>();
+    const mem = new Map<string, string>();
+    const storage: ArchiveStorage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => void mem.set(k, v), removeItem: (k) => void mem.delete(k) };
+    expect(saveAndSync(storage, merged.data, [], { submit })).toBe(true);
+    const saved = loadArchive(storage, () => undefined).data.records;
+    expect(backfillShared(storage, saved, { enabled: true, queue: { submit }, now: new Date(0) })).toBe(0);
+
+    expect(saved.map((r) => r.shared)).toEqual([false]);
+    expect(submit).not.toHaveBeenCalled();
   });
 });
 

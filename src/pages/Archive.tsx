@@ -28,17 +28,17 @@ function FORMAT(iso: string) {
   return iso.replaceAll('-', '.')
 }
 
-// 최근 관람 기록 날짜
+// 최근 관람 기록 날짜 조회
 function LATEST(records: VisitRecord[]) {
   return [...records].sort((a, b) => b.date.localeCompare(a.date))[0]?.date ?? todayInSeoul()
 }
 
-// 최신 기록 -> 위 정렬
+// 최신 기록 우선 정렬
 function NEWEST(a: VisitRecord, b: VisitRecord) {
   return b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
 }
 
-// 관람 기록 항목
+// 관람 기록 항목 표시
 function ITEM({ entry, found, today, share, drop }: { entry: VisitRecord; found: CatalogEntry | undefined; today: string; share: (id: string) => void; drop: (id: string) => void }) {
   const view = viewOf(entry, found, today)
   const venue = view.venueName || '장소 미상'
@@ -66,7 +66,8 @@ function ITEM({ entry, found, today, share, drop }: { entry: VisitRecord; found:
   )
 }
 
-export default function MAIN() {
+// 아카이브 화면 및 공유 기록 충원
+export default function Archive() {
   const catalog = useMemo(() => getCatalog(), [])
   const map = useMemo(() => new Map(catalog.map((c) => [c.exhibition.id, c])), [catalog])
   const today = useMemo(() => todayInSeoul(), [])
@@ -77,7 +78,12 @@ export default function MAIN() {
   const [saveFailed, setSaveFailed] = useState(loaded.saveFailed)
   const [params, setParams] = useSearchParams()
   const requested = params.get('exhibit')
-  const [exhibit, setExhibit] = useState('')
+  const [exhibit, setExhibit] = useState(() => requested && map.has(requested) ? requested : '')
+  const [previousRequested, setPreviousRequested] = useState(requested)
+  if (requested !== previousRequested) {
+    setPreviousRequested(requested)
+    if (requested && map.has(requested)) setExhibit(requested)
+  }
   const form = useRef<HTMLDivElement>(null)
   const [date, setDate] = useState(today)
   const [rating, setRating] = useState('5')
@@ -86,6 +92,7 @@ export default function MAIN() {
   const [tags, setTags] = useState<string[]>([])
   const [shared, setShared] = useState(false)
   const importInput = useRef<HTMLInputElement>(null)
+  const unsavedOnScreen = useRef(false)
   const stats = useSyncExternalStore(subscribeStats, getCachedStats)
   const sync = useSyncExternalStore(shareQueue.subscribe, shareQueue.getSnapshot)
   const [picked, setPicked] = useState(() => LATEST(archive.records))
@@ -95,13 +102,14 @@ export default function MAIN() {
   })
 
   useEffect(() => {
-    // 저장소 변경 동기화
-    function STORAGE(e: StorageEvent) {
+    // 다른 탭 저장소 동기화 및 미저장 상태 초기화
+    function onStorage(e: StorageEvent) {
       if (e.key !== ARCHIVE_KEY && e.key !== null) return
       setArchive(loadArchive(storage, (id) => map.get(id)).data)
+      unsavedOnScreen.current = false
     }
-    window.addEventListener('storage', STORAGE)
-    return () => window.removeEventListener('storage', STORAGE)
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
   }, [storage, map])
 
   useEffect(() => {
@@ -111,7 +119,6 @@ export default function MAIN() {
   useEffect(() => {
     if (!requested) return
     if (map.has(requested)) {
-      setExhibit(requested)
       form.current?.scrollIntoView({ block: 'start' })
     }
     setParams((prev) => { const next = new URLSearchParams(prev); next.delete('exhibit'); return next }, { replace: true })
@@ -158,11 +165,13 @@ export default function MAIN() {
     setView({ year: next.getFullYear(), month: next.getMonth() })
   }
 
-  // 아카이브 상태 변경 및 브라우저 저장
+  // 아카이브 저장 및 공유 동기화·저장 실패 처리
   function UPDATE(change: (prev: ArchiveData) => ArchiveData, syncIds: readonly string[] = []) {
     const next = change(archive)
     setArchive(next)
-    setSaveFailed(!saveAndSync(storage, next, syncIds))
+    const saved = saveAndSync(storage, next, syncIds)
+    setSaveFailed(!saved)
+    unsavedOnScreen.current = !saved
   }
 
   // 관람 기록 검증 및 저장
@@ -181,14 +190,14 @@ export default function MAIN() {
     setTags([])
   }
 
-  // 기록 공유 상태
+  // 기록 공유 상태 전환 및 서버 반영
   function SHARE(id: string) {
     const target = records.find((r) => r.id === id)
     if (!target) return
     UPDATE((prev) => ({ ...prev, records: prev.records.map((r) => (r.id === id ? { ...r, shared: !r.shared } : r)) }), [target.exhibitionId])
   }
 
-  // 관람 기록 삭제
+  // 관람 기록 삭제 및 공유 동기화
   function DROP(id: string) {
     if (!window.confirm('이 기록을 삭제하시겠습니까? 되돌릴 수 없습니다.')) return
     const target = records.find((r) => r.id === id)
@@ -200,7 +209,7 @@ export default function MAIN() {
     UPDATE((prev) => ({ ...prev, interests: prev.interests.includes(tag) ? prev.interests.filter((c) => c !== tag) : [...prev.interests, tag] }))
   }
 
-  // 아카이브 JSON 파일 다운로드
+  // JSON 다운로드 및 객체 URL 해제 1초 지연
   function EXPORT() {
     const now = new Date()
     const blob = new Blob([JSON.stringify(buildExport(archive, now), null, 2)], { type: 'application/json' })
@@ -214,11 +223,18 @@ export default function MAIN() {
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
-  // JSON 파일 -> 지금 아카이브 병합
+  // 미저장 변경 유실 방지 -> 가져오기 차단
+  function importBlocked(): boolean {
+    if (!unsavedOnScreen.current) return false
+    window.alert('브라우저에 저장하지 못한 변경이 있어 지금은 가져올 수 없습니다. 먼저 내보내기로 백업한 뒤 페이지를 새로고침하고 다시 가져오십시오. 백업 파일을 가져오면 저장하지 못한 새 기록은 돌아오지만(익명 공유는 꺼짐), 지우거나 바꾼 내용은 다시 해야 합니다.')
+    return true
+  }
+
+  // JSON 병합 및 중복 유지·공유 해제·파일 입력 초기화·저장소 재조회·저장 실패 보호
   async function IMPORT(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     e.target.value = ''
-    if (!file) return
+    if (!file || importBlocked()) return
     if (file.size > IMPORT_MAX_BYTES) {
       window.alert(IMPORT_ERROR_MESSAGE['too-large'])
       return
@@ -239,7 +255,7 @@ export default function MAIN() {
     const preview = mergeImport(loadArchive(storage, (id) => map.get(id)).data, parsed.value)
     const skipped = [
       preview.duplicates ? `이미 있는 기록 ${preview.duplicates}개는 건너뜁니다.` : '',
-      invalid ? `형식이 잘못됐거나 관람일이 오늘 이후인 기록 ${invalid}개는 가져오지 않습니다.` : '',
+      invalid ? `형식이 잘못됐거나, 관람일이 내일 이후이거나, 파일 안에서 겹친 기록 ${invalid}개는 가져오지 않습니다.` : '',
     ].filter(Boolean)
     if (!preview.added && !preview.interestsAdded) {
       window.alert(['새로 가져올 기록이 없습니다.', ...skipped].join('\n'))
@@ -249,10 +265,10 @@ export default function MAIN() {
     const message = [`${adding}를 가져옵니다.`, ...skipped]
     if (preview.added) message.push('가져온 기록은 익명 공유가 꺼진 상태로 들어갑니다. 공유하려면 기록마다 다시 켜십시오.')
     if (!window.confirm(message.join('\n'))) return
+    if (importBlocked()) return
     const current = loadArchive(storage, (id) => map.get(id)).data
     const merged = mergeImport(current, parsed.value)
     if (!saveAndSync(storage, merged.data, [])) {
-      setArchive(current)
       window.alert('가져온 기록을 브라우저에 저장하지 못했습니다. 저장 공간이 부족할 수 있습니다. 아무것도 바뀌지 않았습니다.')
       return
     }
@@ -266,7 +282,7 @@ export default function MAIN() {
     }
   }
 
-  // 아카이브 전체 삭제
+  // 아카이브 전체 삭제 및 서버 동기화
   function WIPE() {
     if (!window.confirm(`기록 ${records.length}개와 관심 주제를 모두 삭제합니다. 익명 공유한 별점·관람 시간·태그도 서버에서 삭제합니다. 되돌릴 수 없습니다.\n먼저 내보내기로 백업해 두십시오.`)) return
     if (!clearAndSync(storage)) {
@@ -274,6 +290,7 @@ export default function MAIN() {
       return
     }
     setSaveFailed(false)
+    unsavedOnScreen.current = false
     setArchive(emptyArchive())
     setPicked(today)
     const [year, month] = today.split('-').map(Number)
@@ -317,7 +334,7 @@ export default function MAIN() {
             </div>
             <TagInput value={tags} onChange={setTags} />
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12, borderTop: '1px solid var(--line)', paddingTop: 16 }}>
-              <label className="check-row" style={{ flex: '1 1 220px', alignItems: 'center', margin: 0, gap: 9 }}><input type="checkbox" checked={shared} onChange={(e) => setShared(e.target.checked)} style={{ width: 16, height: 16, margin: 0, padding: 0 }} /><span style={{ display: 'grid', gap: 3 }}><strong style={{ color: 'var(--text)', fontWeight: 600 }}>별점·관람 시간·태그 익명 공유</strong><span style={{ fontSize: 11 }}>메모와 날짜는 공유하지 않습니다.</span></span></label>
+              <label className="check-row" style={{ flex: '1 1 220px', alignItems: 'center', margin: 0, gap: 9 }}><input type="checkbox" checked={shared} onChange={(e) => setShared(e.target.checked)} style={{ width: 16, height: 16, margin: 0, padding: 0 }} /><span style={{ display: 'grid', gap: 3 }}><strong style={{ color: 'var(--text)', fontWeight: 600 }}>별점·실제 관람 시간·태그를 익명으로 공유하는 데 동의합니다.</strong><span style={{ fontSize: 11 }}>메모와 날짜는 공유하지 않습니다.</span></span></label>
               <button type="button" className="primary-button" style={{ minHeight: 44, padding: '0 24px', flex: '0 0 auto', marginLeft: 'auto', opacity: blocked ? 0.45 : 1 }} onClick={SAVE} disabled={blocked}>기록 저장</button>
             </div>
           </div>
@@ -352,7 +369,7 @@ export default function MAIN() {
             </div>
             <div className="archive-tools">
               <button type="button" onClick={EXPORT} disabled={!records.length && !interests.length}>내보내기(JSON)</button>
-              <button type="button" onClick={() => importInput.current?.click()}>가져오기(JSON)</button>
+              <button type="button" onClick={() => { if (!importBlocked()) importInput.current?.click() }}>가져오기(JSON)</button>
               <input ref={importInput} type="file" accept="application/json,.json" hidden onChange={IMPORT} />
               <button type="button" onClick={WIPE} disabled={!records.length && !interests.length}>아카이브 전체 삭제</button>
               <span>내보낸 파일에는 메모도 포함됩니다.</span>
@@ -367,7 +384,7 @@ export default function MAIN() {
           </div>
         </div>
 
-        <aside className="archive-side" style={{ position: 'static', order: 0 }}>
+        <aside className="archive-side">
           <div className="panel recommend">
             <h2>맞춤 추천</h2>
 

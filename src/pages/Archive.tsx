@@ -93,6 +93,11 @@ export default function Archive() {
   const [shared, setShared] = useState(false)
   // 가져오기 버튼이 여는 파일 선택 창
   const importInput = useRef<HTMLInputElement>(null)
+  // 저장하지 못해 화면에만 있는 변경이 있는지. UPDATE가 저장에 실패하면 켜지고, 저장에 성공하거나 화면을
+  // 저장소 내용으로 바꾸면(다른 탭 변경·전체 삭제) 꺼진다. 꺼져 있으면 화면과 저장소가 같다 — 가져오기가 이 전제를 쓴다.
+  // 처음 읽을 때 v1을 옮겨 저장하지 못한 경우(saveFailed)는 화면이 저장소를 다시 읽은 결과와 같으므로 켜지 않는다.
+  // 가져오기가 파일을 읽는(await) 동안 바뀐 값도 보도록 state가 아니라 ref다
+  const unsavedOnScreen = useRef(false)
   const stats = useSyncExternalStore(subscribeStats, getCachedStats)
   // 서버에 반영하지 못한 공유 변경 (메모리에만 있음, src/lib/shareSync.ts 참고)
   const sync = useSyncExternalStore(shareQueue.subscribe, shareQueue.getSnapshot)
@@ -108,6 +113,7 @@ export default function Archive() {
     function onStorage(e: StorageEvent) {
       if (e.key !== ARCHIVE_KEY && e.key !== null) return
       setArchive(loadArchive(storage, (id) => map.get(id)).data)
+      unsavedOnScreen.current = false
     }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
@@ -163,7 +169,9 @@ export default function Archive() {
   function UPDATE(change: (prev: ArchiveData) => ArchiveData, syncIds: readonly string[] = []) {
     const next = change(archive)
     setArchive(next)
-    setSaveFailed(!saveAndSync(storage, next, syncIds))
+    const saved = saveAndSync(storage, next, syncIds)
+    setSaveFailed(!saved)
+    unsavedOnScreen.current = !saved
   }
 
   // 관람 기록 검증 및 저장
@@ -219,6 +227,16 @@ export default function Archive() {
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
+  // 저장하지 못한 변경이 화면에만 있으면 가져오지 않는다.
+  // 가져오기는 저장소에서 다시 읽어 합치므로, 화면에만 있던 변경이 저장 결과에서 빠져 사라진다.
+  // 내보내기 파일에는 화면 기록이 들어가므로, 백업 → 새로고침 → 그 파일을 가져오면 새 기록은 되살릴 수 있다
+  // (합치기는 지우지 않고 같은 기록은 저장소 것을 남기므로, 지우거나 바꾼 내용은 되살아나지 않는다)
+  function importBlocked(): boolean {
+    if (!unsavedOnScreen.current) return false
+    window.alert('브라우저에 저장하지 못한 변경이 있어 지금은 가져올 수 없습니다. 먼저 내보내기로 백업한 뒤 페이지를 새로고침하고 다시 가져오십시오. 백업 파일을 가져오면 저장하지 못한 새 기록은 돌아오지만(익명 공유는 꺼짐), 지우거나 바꾼 내용은 다시 해야 합니다.')
+    return true
+  }
+
   // 내보낸 JSON 파일을 지금 아카이브에 합친다 (확인 후, src/lib/archive.ts parseImport·mergeImport)
   // 같은 기록(id)은 지금 것을 남기고, 가져온 기록은 익명 공유가 꺼진 채로 들어가므로 서버에 보내지 않는다
   // 파일을 읽고 확인 창을 띄우는 동안 다른 탭이 아카이브를 바꿀 수 있어, 합치기 전에 저장소에서 다시 읽는다
@@ -226,7 +244,7 @@ export default function Archive() {
     const file = e.target.files?.[0]
     // 같은 파일을 다시 골라도 change가 나도록 비운다
     e.target.value = ''
-    if (!file) return
+    if (!file || importBlocked()) return
     if (file.size > IMPORT_MAX_BYTES) {
       window.alert(IMPORT_ERROR_MESSAGE['too-large'])
       return
@@ -247,7 +265,7 @@ export default function Archive() {
     const preview = mergeImport(loadArchive(storage, (id) => map.get(id)).data, parsed.value)
     const skipped = [
       preview.duplicates ? `이미 있는 기록 ${preview.duplicates}개는 건너뜁니다.` : '',
-      invalid ? `형식이 잘못됐거나 관람일이 오늘 이후인 기록 ${invalid}개는 가져오지 않습니다.` : '',
+      invalid ? `형식이 잘못됐거나, 관람일이 내일 이후이거나, 파일 안에서 겹친 기록 ${invalid}개는 가져오지 않습니다.` : '',
     ].filter(Boolean)
     if (!preview.added && !preview.interestsAdded) {
       window.alert(['새로 가져올 기록이 없습니다.', ...skipped].join('\n'))
@@ -257,12 +275,13 @@ export default function Archive() {
     const message = [`${adding}를 가져옵니다.`, ...skipped]
     if (preview.added) message.push('가져온 기록은 익명 공유가 꺼진 상태로 들어갑니다. 공유하려면 기록마다 다시 켜십시오.')
     if (!window.confirm(message.join('\n'))) return
+    // 파일을 읽는 동안 저장에 실패한 변경이 생겼을 수 있어 합치기 직전에 한 번 더 본다
+    if (importBlocked()) return
     // 확인 창이 떠 있는 동안 바뀐 것까지 반영해 합친다. 공유가 꺼진 기록만 더하므로 서버에 보낼 전시는 없다
     const current = loadArchive(storage, (id) => map.get(id)).data
     const merged = mergeImport(current, parsed.value)
     if (!saveAndSync(storage, merged.data, [])) {
-      // 저장하지 못했으면 화면에 보였다가 새로고침 때 사라지지 않도록 가져오기 전 상태로 둔다
-      setArchive(current)
+      // 저장하지 못했으면 화면도 저장소도 그대로 둔다. 가져온 기록이 화면에만 보였다가 새로고침 때 사라지지 않게 한다
       window.alert('가져온 기록을 브라우저에 저장하지 못했습니다. 저장 공간이 부족할 수 있습니다. 아무것도 바뀌지 않았습니다.')
       return
     }
@@ -287,6 +306,7 @@ export default function Archive() {
       return
     }
     setSaveFailed(false)
+    unsavedOnScreen.current = false
     setArchive(emptyArchive())
     setPicked(today)
     const [year, month] = today.split('-').map(Number)
@@ -372,7 +392,7 @@ export default function Archive() {
             </div>
             <div className="archive-tools">
               <button type="button" onClick={EXPORT} disabled={!records.length && !interests.length}>내보내기(JSON)</button>
-              <button type="button" onClick={() => importInput.current?.click()}>가져오기(JSON)</button>
+              <button type="button" onClick={() => { if (!importBlocked()) importInput.current?.click() }}>가져오기(JSON)</button>
               <input ref={importInput} type="file" accept="application/json,.json" hidden onChange={IMPORT} />
               <button type="button" onClick={WIPE} disabled={!records.length && !interests.length}>아카이브 전체 삭제</button>
               <span>내보낸 파일에는 메모도 포함됩니다.</span>

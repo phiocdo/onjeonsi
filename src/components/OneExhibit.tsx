@@ -87,7 +87,7 @@ function CLOSED(venue: Venue | null): string {
   return parts.length ? parts.join(' · ') : EMPTY
 }
 
-// 날짜 문자열 월/일 그리고 요일 표기
+// 날짜 문자열 월/일 및 요일 표기
 function DAYNAME(date: string): string {
   const [y, m, d] = date.split('-').map(Number)
   const wd = ORDER[(new Date(Date.UTC(y, m - 1, d)).getUTCDay() + 6) % 7]
@@ -194,7 +194,7 @@ export function WINDOW() {
                   {detail.poster ? <img src={detail.poster} alt={detail.title} decoding="async" /> : <div className="poster-empty">포스터 없음</div>}
                 </div>
                 <div className="link-row" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
-                  {detail.official && <a href={detail.official} target="_blank" rel="noreferrer" style={detail.paid ? LINK : undefined}>{detail.paid ? '👀 예매·요금 확인 ↗' : '👀 관람 안내 ↗'}</a>}
+                  {detail.official && <a href={detail.official} target="_blank" rel="noreferrer" style={detail.paid ? LINK : undefined}>{detail.paid ? '(공식 홈페이지) 요금·예매 확인 ↗' : '👀 관람 안내 ↗'}</a>}
                   {detail.portal && <a href={detail.portal} target="_blank" rel="noreferrer">🌐 서울문화포털 ↗</a>}
                   <a href={placeLink ?? detail.mapUrl} target="_blank" rel="noreferrer">📍 카카오맵 ↗</a>
                 </div>
@@ -212,6 +212,16 @@ export function WINDOW() {
 
                 <div className="one-sections">
                   <div className="info-block">
+                    <h3>방문 판정</h3>
+                    <strong className={`result-text ${TAG[detail.status]}`} style={TONE[detail.status]}>{detail.status}</strong>
+                    <p>{detail.reasons.map((line, index) => <span key={index} className="one-reason">{line}</span>)}</p>
+                    <div className="source-info">
+                      <span>출처: {detail.source}</span>
+                      <span>확인일: {detail.checked}</span>
+                    </div>
+                  </div>
+
+                  <div className="info-block">
                     <h3>관람 안내</h3>
                     <dl>
                       <dt>전시 기간</dt><dd>{detail.period}</dd>
@@ -223,16 +233,6 @@ export function WINDOW() {
                       <dt>관람료</dt><dd style={{ overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>{detail.fee}</dd>
                       <dt>예상 관람 시간</dt><dd>{detail.duration}</dd>
                     </dl>
-                  </div>
-
-                  <div className="info-block">
-                    <h3>방문 판정</h3>
-                    <strong className={`result-text ${TAG[detail.status]}`} style={TONE[detail.status]}>{detail.status}</strong>
-                    <p>{detail.reasons.map((line, index) => <span key={index} className="one-reason">{line}</span>)}</p>
-                    <div className="source-info">
-                      <span>출처: {detail.source}</span>
-                      <span>확인일: {detail.checked}</span>
-                    </div>
                   </div>
 
                   <div className="info-block" style={{ gridColumn: '1 / -1' }}>
@@ -280,7 +280,7 @@ export function WINDOW() {
   )
 }
 
-function OneExhibit({ id, title, venue, status, judge, cond, poster, lines = [] }: Props) {
+function MAIN({ id, title, venue, status, judge, cond, poster, lines = [] }: Props) {
   return (
     <button type="button" className="one-card" onClick={() => OPEN(id, judge, cond)}>
       <div className="one-poster">
@@ -297,4 +297,4 @@ function OneExhibit({ id, title, venue, status, judge, cond, poster, lines = [] 
   )
 }
 
-export default OneExhibit
+export default MAIN

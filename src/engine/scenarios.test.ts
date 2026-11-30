@@ -833,5 +833,106 @@ describe('F-05 판정 시나리오', () => {
         expect(textRun(OPEN_MONDAY, MON_CLOSED, MON, '14:00', '16:00', OFF)).toMatchObject({ result: 'possible', basis: 'venue' });
       });
     });
+
+    /**
+     * 해석기가 날짜를 정하지 못한 휴관 말. 시설이 연결돼도 시설 시간으로 채우지 않는다(#92 리뷰).
+     * 시설은 매일 연다(OPEN_MONDAY, 12/1·1/1 임시 휴관만). 2026-11-21·28 토, 11-23 월(가상 공휴일), 11-24 화.
+     */
+    describe('문제 3: 날짜를 정하지 못한 휴관 (시설 연결·미연결 모두)', () => {
+      const SAT = '2026-11-21';
+      const NEXT_SAT = '2026-11-28';
+      const MISSING = (basis: string) => ({ result: 'unknown', reasons: [REASONS.MISSING_HOURS], basis });
+      const CLOSED_DATE = (basis: string) => ({ result: 'impossible', reasons: [REASONS.CLOSED_DATE], basis });
+
+      it('S53 "21일(토) 휴관"(달 없음) → 토요일은 시설이 있어도 확인 필요', () => {
+        const text = '10:00~18:00 / 21일(토) 휴관';
+        for (const date of [SAT, NEXT_SAT]) {
+          expect(textRun(OPEN_MONDAY, text, date, '14:00', '16:00')).toEqual(MISSING('merged'));
+          expect(textRun(null, text, date, '14:00', '16:00')).toEqual(MISSING('exhibition'));
+        }
+        expect(textRun(OPEN_MONDAY, text, WED, '14:00', '16:00')).toMatchObject({ result: 'possible', basis: 'merged' });
+        // 플래그 off면 지금과 같다
+        expect(textRun(OPEN_MONDAY, text, SAT, '14:00', '16:00', OFF)).toMatchObject({ result: 'possible', basis: 'venue' });
+      });
+
+      it('S54 "2026-11-21(토) 휴관"(연도까지) → 그날만 불가, 다른 토요일은 가능', () => {
+        const text = '10:00~18:00 / 2026-11-21(토) 휴관';
+        expect(textRun(OPEN_MONDAY, text, SAT, '14:00', '16:00')).toEqual(CLOSED_DATE('merged'));
+        expect(textRun(null, text, SAT, '14:00', '16:00')).toEqual(CLOSED_DATE('exhibition'));
+        expect(textRun(OPEN_MONDAY, text, NEXT_SAT, '14:00', '16:00')).toMatchObject({ result: 'possible', basis: 'merged' });
+        expect(textRun(null, text, NEXT_SAT, '14:00', '16:00')).toMatchObject({ result: 'possible', basis: 'exhibition' });
+      });
+
+      it('S55 "11월 21일(월) 휴관"(요일이 날짜와 안 맞음) → 11/21은 불가, 월요일은 확인 필요', () => {
+        const text = '10:00~18:00 / 11월 21일(월) 휴관';
+        expect(textRun(OPEN_MONDAY, text, SAT, '14:00', '16:00')).toEqual(CLOSED_DATE('merged'));
+        expect(textRun(OPEN_MONDAY, text, MON, '14:00', '16:00')).toEqual(MISSING('merged'));
+        expect(textRun(null, text, MON, '14:00', '16:00')).toEqual(MISSING('exhibition'));
+      });
+
+      it('S56 그날만 여는 날짜 예외가 있으면 예외가 이긴다', () => {
+        const text = '10:00~18:00 / 21일(토) 휴관 / 11.28(토) 10:00~18:00 특별 개관';
+        expect(textRun(OPEN_MONDAY, text, NEXT_SAT, '14:00', '16:00')).toMatchObject({ result: 'possible', basis: 'merged' });
+        expect(textRun(OPEN_MONDAY, text, SAT, '14:00', '16:00')).toEqual(MISSING('merged'));
+      });
+
+      it('S57 "월요일이 공휴일인 경우 화요일 휴관" → 공휴일 다음 날만 확인 필요, 다른 화요일은 가능', () => {
+        const text = '10:00~18:00 매주 월요일 휴관(월요일이 공휴일인 경우 화요일 휴관)';
+        const AFTER_HOLIDAY = '2026-11-24';
+        expect(textRun(OPEN_MONDAY, text, AFTER_HOLIDAY, '14:00', '16:00')).toEqual(MISSING('merged'));
+        expect(textRun(null, text, AFTER_HOLIDAY, '14:00', '16:00')).toEqual(MISSING('exhibition'));
+        expect(textRun(OPEN_MONDAY, text, '2026-11-17', '14:00', '16:00')).toMatchObject({ result: 'possible', basis: 'merged' });
+        expect(textRun(null, text, '2026-11-17', '14:00', '16:00')).toMatchObject({ result: 'possible', basis: 'exhibition' });
+        // 공휴일이 아닌 월요일은 원문대로 휴관
+        expect(textRun(OPEN_MONDAY, text, MON, '14:00', '16:00')).toEqual({
+          result: 'impossible', reasons: [REASONS.CLOSED_WEEKDAY('월')], basis: 'merged',
+        });
+        // 시설 규칙이 이미 그날을 닫으면(공휴일 다음 날 휴관) 시설 사유 그대로
+        expect(textRun(BASE_VENUE, text, AFTER_HOLIDAY, '14:00', '16:00')).toMatchObject({ result: 'impossible', basis: 'merged' });
+      });
+
+      it('S57-2 조건의 주어 요일(월)에 걸린 공휴일·연휴 뒤만 본다', () => {
+        const text = '10:00~18:00 매주 월요일 휴관(월요일이 공휴일인 경우 화요일 휴관)';
+        const exhibition = { ...BASE_EXHIBITION, hoursText: text, operatingHours: parseHours(text, 2026, 2027) };
+        const run = (date: string, holidays: string[]) =>
+          judgeResolved(
+            { exhibition, date, stayStart: '14:00', stayEnd: '16:00', holidays },
+            resolveSchedule(OPEN_MONDAY, exhibition.operatingHours, ON),
+          );
+        // 수요일 공휴일(가정) 다음 날 목요일은 그대로 가능
+        expect(run('2026-11-26', ['2026-11-25'])).toMatchObject({ result: 'possible', basis: 'merged' });
+        // 일·월·화 연휴(가정)에 월요일이 끼면 연휴 다음 날 수요일도 확인 필요
+        expect(run('2026-11-25', ['2026-11-22', '2026-11-23', '2026-11-24'])).toEqual(MISSING('merged'));
+      });
+
+      it('S58 "12.1.(화)부터 휴관" → 12/1부터 시설과 관계없이 불가, 그 전은 가능', () => {
+        const text = '10:00~18:00 / 12.1.(화)부터 휴관';
+        for (const date of ['2026-12-02', '2026-12-08']) {
+          expect(textRun(OPEN_MONDAY, text, date, '14:00', '16:00')).toEqual(CLOSED_DATE('merged'));
+          expect(textRun(null, text, date, '14:00', '16:00')).toEqual(CLOSED_DATE('exhibition'));
+        }
+        // 화요일을 매주 닫지 않는다
+        expect(textRun(OPEN_MONDAY, text, '2026-11-24', '14:00', '16:00')).toMatchObject({ result: 'possible', basis: 'merged' });
+        expect(textRun(null, text, '2026-11-17', '14:00', '16:00')).toMatchObject({ result: 'possible', basis: 'exhibition' });
+      });
+
+      it('S59 "12.1.(화)부터 12.31.(목)까지 휴관" → 기간만 불가, 목요일을 매주 닫지 않는다', () => {
+        const text = '10:00~18:00 / 12.1.(화)부터 12.31.(목)까지 휴관';
+        expect(textRun(OPEN_MONDAY, text, '2026-12-03', '14:00', '16:00')).toEqual(CLOSED_DATE('merged'));
+        expect(textRun(null, text, '2026-12-03', '14:00', '16:00')).toEqual(CLOSED_DATE('exhibition'));
+        for (const date of ['2026-11-26', '2027-01-07']) {
+          expect(textRun(OPEN_MONDAY, text, date, '14:00', '16:00')).toMatchObject({ result: 'possible', basis: 'merged' });
+          expect(textRun(null, text, date, '14:00', '16:00')).toMatchObject({ result: 'possible', basis: 'exhibition' });
+        }
+      });
+
+      it('S60 휴관 기간 뒤에 다시 여는 절이 있으면 그 날부터는 기간 휴관이 아니다', () => {
+        const text = '10:00~18:00 / 12.1.(화)부터 휴관 / 12.15.(화)부터 정상 운영';
+        expect(textRun(OPEN_MONDAY, text, '2026-12-08', '14:00', '16:00')).toEqual(CLOSED_DATE('merged'));
+        expect(textRun(OPEN_MONDAY, text, '2026-12-16', '14:00', '16:00')).toMatchObject({ result: 'possible', basis: 'merged' });
+        // 시설이 없어도 다시 연 뒤는 전시 문구대로 가능 (휴관 기간이 12/14에 끝난다)
+        expect(textRun(null, text, '2026-12-16', '14:00', '16:00')).toMatchObject({ result: 'possible', basis: 'exhibition' });
+      });
+    });
   });
 });

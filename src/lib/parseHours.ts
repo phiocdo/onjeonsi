@@ -115,13 +115,18 @@ const CLOSURE_ITEM = new RegExp(
     '법정\\s*공휴일|대체\\s*공휴일|공휴일|국경일|신정|구정|설날|설|추석|명절|성탄절|크리스마스|당일|연휴|전날|다음\\s*날|및)+$',
 );
 // 조건부 공휴일 휴관 절. "월요일이 공휴일이면 화요일", "공휴일인 경우, 그 다음날", "(공휴일인 경우 화요일)"
-//   - 앞의 "X요일이·가" 는 조건의 주어라 휴관 요일이 아니다
-//   - 캡처는 조건 뒤에서 휴관 말 앞까지. 여기에 다른 날("화요일", "다음날", "익일", "평일")이 있으면 그날만 쉰다는 조건이다
+//   - 앞의 "X요일이·가" 는 조건의 주어라 휴관 요일이 아니다. 캡처 1 은 그 요일 글자(없으면 undefined)
+//     ("토·일요일이" 처럼 목록이면 마지막 요일만 주어로 읽는다. 목록까지 받으면 "매주 월요일, 월요일이 …" 의
+//      앞 월요일까지 주어가 되어 매주 휴관을 놓친다)
+//   - 캡처 2 는 조건 뒤에서 휴관 말 앞까지. 여기에 다른 날("화요일", "다음날", "익일", "평일")이 있으면 그날만 쉰다는 조건이다
 //   - 조건이 괄호 안에 있고 휴관 말이 괄호 밖이면 닫는 괄호 하나까지 본다. 괄호 뒤에 다른 말이 있으면 조건 절이 아니다
 //     ("(공휴일인 경우 개관) 화요일 휴관" 의 화요일은 그대로 닫는다)
 const CONDITIONAL_HOLIDAY =
-  /(?:[월화수목금토일]\s*(?:요일)?\s*[이가]\s*)?공휴일\s*(?:이면|인\s*경우|일\s*경우|일\s*때|인\s*때|과\s*겹치(?:면|는\s*경우))\s*,?([^,/()（）※\n]*)[)）]?\s*$/;
-const OTHER_DAY = /다음|익일|평일|[월화수목금토일]\s*요일|(?:^|[^가-힣])[월화수목금토일]\s*$/;
+  /(?:([월화수목금토일])\s*(?:요일)?\s*[이가]\s*)?공휴일\s*(?:이면|인\s*경우|일\s*경우|일\s*때|인\s*때|과\s*겹치(?:면|는\s*경우))\s*,?([^,/()（）※\n]*)[)）]?\s*$/;
+const OTHER_DAY = /다음|익일|이튿날|평일|대체|그\s*(?:후|뒤)|[월화수목금토일]\s*요일|(?:^|[^가-힣])[월화수목금토일]\s*$/;
+// 조건 뒤가 여는 말이면 공휴일에는 연다는 뜻이다. "매주 월요일(공휴일인 경우 개관) 휴관"
+//   "운영하지 않고", "개관 안 함" 처럼 부정이 붙으면 여는 말이 아니다(공휴일 휴관으로 읽는다)
+const OPEN_WORD = /(?:개관|개방|운영|정상|엽니다|연다)(?!\s*(?:하지|않|안\s*함|안\s*합|중단|불가))/;
 // 성탄절은 양력 날짜가 정해져 있어 이름만 적혀도 12월 25일로 닫는다
 const CHRISTMAS = /성탄절|크리스마스/;
 
@@ -504,6 +509,13 @@ const DATED_WEEKDAY = /(\d\s*[.일]?)\s*\(\s*[월화수목금토일](?:요일)?\
 
 // "9.15.(화)부터", "2024년 4월 12일(금)부터" 처럼 기간 절을 여는 날짜
 const PERIOD_HEAD = /(?:(\d{4})\s*[.년]\s*)?(\d{1,2})\s*[.월]\s*(\d{1,2})\s*[.일]?\s*(?:\(([월화수목금토일])\))?\s*부터/g;
+// 기간 절을 여는 날짜와, 바로 뒤에 오면 끝 날짜까지. "12.1.(화)부터 12.31.(목)까지" (splitPeriodClauses 의 untilDate 와 같은 꼴)
+//   (4) 휴관 단계가 두 날짜의 괄호 요일을 휴관 요일로 읽지 않게 지울 때 쓴다
+const PERIOD_SPAN = new RegExp(
+  PERIOD_HEAD.source +
+    String.raw`(?:\s*(?:\d{4}\s*[.년]\s*)?\d{1,2}\s*[.월]\s*\d{1,2}\s*[.일]?\s*(?:\([월화수목금토일]\))?\s*까지)?`,
+  'g',
+);
 
 /**
  * "9.15.(화)부터 ...", "2024년 4월 12일(금)부터 ..." 처럼
@@ -804,23 +816,32 @@ function resolveYears(
  *   비었으면 요일이 어느 해와도 안 맞는 것이다. 날짜나 요일 중 하나가 틀렸으므로
  *   호출하는 쪽은 휴관이면 그 요일을 매주 닫고 fallback(시작 연도 쪽 날짜)도 닫는다.
  * 연도가 적힌 날짜는 적힌 대로 쓴다.
+ * hyphen: "2026-11-21(토)" 꼴로 읽은 날짜. 휴관 날짜로만 쓴다(아래 hyphenPattern 설명)
  */
 function readExceptionDates(
   text: string,
   year: number,
   endYear?: number,
-): Array<{ dates: string[]; fallback: string; raw: string; weekday: Weekday }> {
-  const out: Array<{ dates: string[]; fallback: string; raw: string; weekday: Weekday }> = [];
+): Array<{ dates: string[]; fallback: string; raw: string; weekday: Weekday; hyphen: boolean }> {
+  const found: Array<{ index: number; dates: string[]; fallback: string; raw: string; weekday: Weekday; hyphen: boolean }> = [];
+  const read = (m: RegExpMatchArray, hyphen: boolean) => {
+    const weekday = KO_TO_DAY[m[4]];
+    const resolved = resolveYears(m[1], Number(m[2]), Number(m[3]), weekday, year, endYear);
+    if (!resolved) return;
+    found.push({ index: m.index ?? 0, dates: resolved.matched, fallback: resolved.fallback, raw: m[0], weekday, hyphen });
+  };
   // "11.17(화)", "10월 11일(토)", "4/13(월)" 세 형식을 받는다. 괄호 안은 "(금요일)" 이어도 된다
   // 연도도 "2025/12/27(토)" 처럼 빗금으로 적을 수 있다. 빼먹으면 기본 연도가 붙어 엉뚱한 해가 된다
   const pattern = /(?:(\d{4})\s*[.년/]\s*)?(\d{1,2})\s*[.월/]\s*(\d{1,2})\s*[.일]?\s*\(([월화수목금토일])(?:요일)?\)/g;
-  for (const m of text.matchAll(pattern)) {
-    const weekday = KO_TO_DAY[m[4]];
-    const resolved = resolveYears(m[1], Number(m[2]), Number(m[3]), weekday, year, endYear);
-    if (!resolved) continue;
-    out.push({ dates: resolved.matched, fallback: resolved.fallback, raw: m[0], weekday });
-  }
-  return out;
+  for (const m of text.matchAll(pattern)) read(m, false);
+  // "2026-11-21(토)" 처럼 하이픈으로 이은 날짜. 연도가 있을 때만 받는다("12-13(토)" 는 기간일 수 있다).
+  //   부르는 쪽은 휴관 말이 바로 뒤에 올 때만 쓴다. "2026-01-04(화) ~ 2026-02-05(토) 11:00~15:00" 같은
+  //   기간 표기의 시각을 하루 예외로 가져가지 않게 한다
+  const hyphenPattern = /(\d{4})-(\d{1,2})-(\d{1,2})\s*\(([월화수목금토일])(?:요일)?\)/g;
+  for (const m of text.matchAll(hyphenPattern)) read(m, true);
+  return found
+    .sort((a, b) => a.index - b.index)
+    .map(f => ({ dates: f.dates, fallback: f.fallback, raw: f.raw, weekday: f.weekday, hyphen: f.hyphen }));
 }
 
 /**
@@ -896,25 +917,100 @@ export function parseHours(raw: string, year: number, endYear?: number): ParsedO
  *   (4) 단계에서 기본 요일 일정부터 닫으므로 그 요일은 들어간다 (해석 결과와 같게 둔다)
  * - 공휴일 규칙("공휴일이면 개관", "공휴일 휴관")은 여기서 보지 않는다. 해석기가 읽은 대로 holiday 에 남고,
  *   공휴일에 이 값을 어떻게 쓸지는 엔진이 정한다. "월이 공휴일이면 다음날 휴관" 같은 조건부 휴관은 날짜를 정할 수
- *   없어 해석기가 읽지 않는다(holiday 도, 그 요일도 닫지 않는다)
+ *   없어 해석기가 읽지 않는다(holiday 도, 그 요일도 닫지 않는다. closureNotes 의 afterHoliday 로 알린다)
  * - 날짜에 붙은 요일은 넣지 않는다. "11월 21일(월) 휴관" 처럼 요일이 날짜와 안 맞으면 해석기는 매주 월요일을
- *   닫지만(틀린 "가능"을 막으려는 추정), 원문이 월요일을 휴관이라 한 것은 아니므로 엔진은 "모름"으로 둔다
+ *   닫지만(틀린 "가능"을 막으려는 추정), 원문이 월요일을 휴관이라 한 것은 아니다 (closureNotes 의 uncertain)
  * year, endYear 는 parseHours 와 같은 값을 준다(날짜 예외로 옮긴 "11.21(토) 휴관" 의 '(토)' 를 요일로 읽지 않게).
- * 이른 순(월~일)이고 중복이 없다.
+ * 이른 순(월~일)이고 중복이 없다. closureNotes(...).explicit 와 같다.
  */
 export function explicitClosedWeekdays(raw: string, year: number, endYear?: number): Weekday[] {
-  const closed = new Set<Weekday>();
-  const parsed = parseInto(raw, year, endYear, closed);
-  // 휴관으로 읽었어도 해석 결과에서 그 요일이 열려 있으면 넣지 않는다 (지금 규칙으로는 없지만 결과와 어긋나지 않게)
-  return ORDER.filter(d => closed.has(d) && parsed.weekdays[d]?.isOpen === false);
+  return closureNotes(raw, year, endYear).explicit;
 }
 
-/** parseHours 본체. closedOut 이 있으면 (4) 휴관 단계가 닫은 요일을 담는다. */
+/**
+ * 원문의 휴관 말 중 해석 결과(weekdays 의 isOpen: false)만으로는 구분이 안 되는 것. closureNotes 가 돌려준다.
+ * 해석 결과는 "원문이 휴관이라 한 요일", "날짜를 못 정해 매주 닫은 요일", "운영 요일에 없는 요일"을 모두
+ * isOpen: false 로 둔다. 엔진은 앞의 둘을 시설 시간으로 채우면 진짜 휴관일이 틀린 "가능"이 되므로 이 값으로 가른다.
+ */
+export interface ClosureNotes {
+  /** 원문이 "휴관"·"휴무"로 분명히 닫은 요일 (explicitClosedWeekdays). 엔진은 확실한 휴관으로 본다 */
+  explicit: Weekday[];
+  /**
+   * 해석기가 매주 닫았지만 원문이 그 요일을 휴관이라 한 것은 아닌 요일. 날짜에 붙은 요일을 날짜 예외로 못 옮긴 것이다.
+   *   "21일(토) 휴관"(달이 없음), "11월 21일(월) 휴관"(요일이 날짜와 안 맞음)
+   * 그 주의 그 요일이 휴관일일 수 있으므로 엔진은 "확인 필요"로 둔다. explicit 에 있는 요일은 넣지 않는다
+   */
+  uncertain: Weekday[];
+  /**
+   * "월요일이 공휴일이면 화요일 휴관", "공휴일인 경우 다음날 휴관" 처럼 공휴일 뒤의 다른 날을 쉬는 조건의 주어 요일.
+   * 이 요일이 공휴일이면 그 뒤 날을 쉴 수 있다. 조건이 없으면 [].
+   *   - 주어가 적혀 있으면 그 요일 ("월요일이 공휴일이면" → mon)
+   *   - 없으면 매주 휴관 요일("매주 월요일 휴관(공휴일인 경우 다음날)" → mon), 그것도 없으면 모든 요일
+   * 해석기는 공휴일 날짜를 몰라 그날을 닫지 못한다. 엔진은 이 요일에 걸린 공휴일(연휴) 다음 날을 "확인 필요"로 둔다
+   */
+  afterHoliday: Weekday[];
+  /**
+   * "12.1.(화)부터 휴관", "12.1.(화)부터 12.31.(목)까지 휴관" 처럼 원문이 통째로 닫은 기간. YYYY-MM-DD, to 는 그날까지.
+   * 뒤에 다른 "N일부터" 절이 있으면 그 전날까지로 줄인다(다시 여는 안내일 수 있다). 엔진은 확실한 휴관으로 본다
+   */
+  closedPeriods: Array<{ from: string; to?: string }>;
+}
+
+/** parseInto 가 (4) 휴관 단계와 (8) 기간 단계에서 채운다. closureNotes 만 쓴다 */
+interface ClosureCollector {
+  // 휴관 목록에서 읽은 요일 중 날짜에 붙지 않은 것
+  closed: Set<Weekday>;
+  // 휴관 목록에서 읽은 요일 중 날짜에 붙은 것("21일(토)" 의 토)
+  dated: Set<Weekday>;
+  // 조건부 휴관의 주어 요일("월요일이 공휴일이면 화요일" 의 월)
+  afterHoliday: Set<Weekday>;
+  // 주어 요일 없이 적은 조건부 휴관이 있었는지("공휴일인 경우 다음날 휴관")
+  afterHolidayNoSubject: boolean;
+  closedPeriods: Array<{ from: string; to?: string }>;
+}
+
+/**
+ * parseHours 와 같은 규칙으로 읽은 휴관 말의 종류(ClosureNotes). 순수 함수다.
+ * year, endYear 는 parseHours 와 같은 값을 준다. 해석기가 unknown 으로 끝나는 문구는 모두 비어 있다.
+ */
+export function closureNotes(raw: string, year: number, endYear?: number): ClosureNotes {
+  const out: ClosureCollector = {
+    closed: new Set(),
+    dated: new Set(),
+    afterHoliday: new Set(),
+    afterHolidayNoSubject: false,
+    closedPeriods: [],
+  };
+  const parsed = parseInto(raw, year, endYear, out);
+  if (parsed.scheduleType !== 'scheduled') return { explicit: [], uncertain: [], afterHoliday: [], closedPeriods: [] };
+  // 휴관으로 읽었어도 해석 결과에서 그 요일이 열려 있으면 넣지 않는다 (지금 규칙으로는 없지만 결과와 어긋나지 않게)
+  const closedInResult = (d: Weekday) => parsed.weekdays[d]?.isOpen === false;
+  const explicit = ORDER.filter(d => out.closed.has(d) && closedInResult(d));
+  // 주어 없는 조건부 휴관은 매주 휴관 요일이 주어다. 그것도 없으면 어느 요일 공휴일 뒤인지 모르므로 모든 요일
+  if (out.afterHolidayNoSubject) {
+    for (const d of explicit.length > 0 ? explicit : ORDER) out.afterHoliday.add(d);
+  }
+  return {
+    explicit,
+    uncertain: ORDER.filter(d => out.dated.has(d) && !out.closed.has(d) && closedInResult(d)),
+    afterHoliday: ORDER.filter(d => out.afterHoliday.has(d)),
+    closedPeriods: out.closedPeriods,
+  };
+}
+
+// 'YYYY-MM-DD' 의 전날
+function previousYmd(ymd: string): string {
+  const [y, mo, d] = ymd.split('-').map(Number);
+  const prev = new Date(Date.UTC(y, mo - 1, d - 1));
+  return ymdString(prev.getUTCFullYear(), prev.getUTCMonth() + 1, prev.getUTCDate());
+}
+
+/** parseHours 본체. notesOut 이 있으면 (4) 휴관 단계와 (8) 기간 단계가 읽은 휴관 말의 종류를 담는다. */
 function parseInto(
   raw: string,
   year: number,
   endYear: number | undefined,
-  closedOut: Set<Weekday> | null,
+  notesOut: ClosureCollector | null,
 ): ParsedOperatingHours {
   const text = normalize(raw || '');
   if (!text) return unknown();
@@ -956,10 +1052,11 @@ function parseInto(
   let rest = text;
   // 날짜 예외가 된 날짜를 지운 문구. (4) 휴관 단계가 쓴다.
   //   "11월 21일(토) 휴관" 의 '(토)' 를 매주 토요일 휴관으로 읽지 않게 한다.
-  //   날짜 예외로 못 읽은 날짜("2026-11-21(토)", "21일(토)")는 남겨 예전처럼 그 요일을 닫는다.
+  //   날짜 예외로 못 읽은 날짜("21일(토)")는 남겨 예전처럼 그 요일을 닫는다.
   //   그 날 하루를 놓쳐 틀린 "가능"이 나오는 것보다 매주 닫아 틀린 "불가"가 나오는 쪽이 낫다
-  // "12.1.(화)부터 월요일 휴관" 의 '(화)' 는 기간이 시작하는 날의 요일이지 휴관 요일이 아니다
-  let closureText = text.replace(PERIOD_HEAD, head => head.replace(/\([월화수목금토일]\)/, ' '));
+  //   (엔진은 closureNotes 의 uncertain 으로 이 요일을 "확인 필요"로 둔다)
+  // "12.1.(화)부터 12.31.(목)까지 월요일 휴관" 의 '(화)', '(목)' 은 기간을 여닫는 날의 요일이지 휴관 요일이 아니다
+  let closureText = text.replace(PERIOD_SPAN, span => span.replace(/\([월화수목금토일]\)/g, ' '));
   const pendingUntil: Array<{ date: string; weekday: Weekday; close: string }> = [];
   for (const found of readExceptionDates(text, year, endYear)) {
     const idx = rest.indexOf(found.raw);
@@ -978,6 +1075,9 @@ function parseInto(
     //   "'21.12.23(목)~'22.2.27(일) 매주 월요일 휴관" 의 2.27 은 기간 끝이지 휴관일이 아니다
     const closeAt = tail.search(/휴관|휴무/);
     const closedFirst = closeAt >= 0 && !/\d|~/.test(tail.slice(0, closeAt)) && !/매주|매월|요일/.test(tail.slice(0, closeAt));
+    // "2026-11-21(토)" 꼴은 휴관 날짜일 때만 쓴다. 기간 표기("2026-01-04(화) ~ 2026-02-05(토) 11:00~15:00")의
+    //   시각을 가져가면 요일 일정이 비어 버린다. 쓰지 않을 때는 예전처럼 그대로 둔다
+    if (found.hyphen && !closedFirst) continue;
     const rangeMatch = closedFirst ? null : /(\d{1,2}:\d{2})\s*[~-]\s*(\d{1,2}:\d{2})/.exec(tail);
     const range = rangeMatch ? readRange(rangeMatch[0]) : null;
     const until = closedFirst ? null : readUntilTime(tail);
@@ -1158,13 +1258,15 @@ function parseInto(
   // 휴관 목록 하나를 반영한다.
   //   days: 요일을 읽을 글, near: 공휴일·명절을 읽을 글, dates: 양력 날짜를 읽을 글(readClosureDates 형식)
   const applyClosure = (days: string, near: string, dates: string) => {
-    for (const day of readClosedWeekdays(days)) {
+    const all = readClosedWeekdays(days);
+    for (const day of all) {
       weekdays[day] = emptyDay();
     }
     // 날짜에 붙은 요일("11월 21일(월)", "21일(토)")은 날짜 예외로 못 옮겨 남은 것이다.
     //   요일이 날짜와 안 맞거나 날짜를 못 읽어 매주 닫았을 뿐, 원문이 그 요일을 휴관이라 한 것은 아니다
-    if (closedOut) {
-      for (const day of readClosedWeekdays(days.replace(DATED_WEEKDAY, '$1 '))) closedOut.add(day);
+    if (notesOut) {
+      const undated = readClosedWeekdays(days.replace(DATED_WEEKDAY, '$1 '));
+      for (const day of all) (undated.includes(day) ? notesOut.closed : notesOut.dated).add(day);
     }
     if (/공휴일|국경일/.test(near)) {
       holiday = { isOpen: false, intervals: [] };
@@ -1191,12 +1293,20 @@ function parseInto(
     let before = m[1].replace(/[\s\S]*\d{1,2}:\d{2}/, '');
     // 조건부 공휴일 휴관 절은 떼고 앞부분만 읽는다. 앞에 적은 "매주 월요일" 은 그대로 닫는다
     //   - "월요일이 공휴일이면 화요일 휴관" 은 그 공휴일 다음 날 하루만 쉰다는 조건이다. 매주 화요일과 모든 공휴일을
-    //     닫으면 틀린 "불가"가 나온다. 날짜를 정할 수 없으니 조건 절은 읽지 않는다
+    //     닫으면 틀린 "불가"가 나온다. 날짜를 정할 수 없으니 조건 절은 읽지 않고, 엔진이 공휴일 다음 날을
+    //     "확인 필요"로 두도록 closureNotes 의 afterHoliday 로 알린다
     //   - 다른 날을 말하지 않는 "일요일이 공휴일일 때 휴관" 은 공휴일 휴관으로 읽는다. 주어 요일(일요일)은 닫지 않는다
+    //   - "매주 월요일(공휴일인 경우 개관) 휴관" 처럼 조건 뒤가 여는 말이면 조건 절만 버린다. 공휴일 휴관이 아니다
     const conditional = CONDITIONAL_HOLIDAY.exec(before);
     if (conditional) {
       const head = before.slice(0, conditional.index);
-      before = OTHER_DAY.test(conditional[1]) ? head : `${head} 공휴일 `;
+      const otherDay = OTHER_DAY.test(conditional[2]);
+      before = otherDay || OPEN_WORD.test(conditional[2]) ? head : `${head} 공휴일 `;
+      if (otherDay && notesOut) {
+        // 주어 요일이 없으면("공휴일인 경우 다음날") 매주 휴관 요일이 주어다. closureNotes 가 채운다
+        if (conditional[1]) notesOut.afterHoliday.add(KO_TO_DAY[conditional[1]]);
+        else notesOut.afterHolidayNoSubject = true;
+      }
     }
     // 20자 안이라도 휴관 목록이 아닌 앞쪽 안내는 뗀다 ("토·일 야간개관 운영, 월 휴관" -> "월")
     const near = trimToClosureList(before.slice(-20));
@@ -1278,9 +1388,17 @@ function parseInto(
     ) as Record<Weekday, DaySchedule>;
 
     applyExtensions(changed, clause);
+    let until = to;
     // "12.1.(화)부터 휴관" 처럼 요일 없이 그 날부터 닫는 경우는 모든 요일을 닫는다
-    if (/^\s*(?:임시\s*|전면\s*|장기\s*)?(?:휴관|휴무)/.test(clause)) {
+    //   "휴관일 변경", "휴관 없이 운영", "휴관하지 않음" 처럼 휴관 말 뒤에 다른 뜻이 붙으면 기간째 닫는 것이 아니다
+    if (/^\s*(?:임시\s*|전면\s*|장기\s*)?(?:휴관|휴무)(?!\s*(?:일|요일|없|않|하지|변경|안내|시간))/.test(clause)) {
       for (const d of ORDER) changed[d] = emptyDay();
+      // 뒤에 다른 "N일부터" 절이 있으면 그 전날까지만 닫는다 ("12.1.부터 휴관 / 12.15.부터 정상 운영").
+      //   뒤 절이 기본 일정과 같아 periods 에 들어가지 않아도 휴관 기간이 끝나도록 to 를 줄인다
+      const next = periodClauses.map(c => c.from).filter(f => f > from).sort()[0];
+      const cut = next ? previousYmd(next) : undefined;
+      until = to !== undefined && cut !== undefined ? (to < cut ? to : cut) : (to ?? cut);
+      notesOut?.closedPeriods.push(until !== undefined ? { from, to: until } : { from });
     }
     // "N일부터 월요일 휴관" 처럼 닫는 경우
     for (const m of clause.matchAll(/([월화수목금토일])\s*(?:요일)?[^가-힣]{0,4}(?:휴관|휴무)/g)) {
@@ -1289,7 +1407,7 @@ function parseInto(
 
     // 기본 일정과 다르지 않으면 넣지 않는다
     if (JSON.stringify(changed) === JSON.stringify(weekdays)) continue;
-    periods.push(to ? { from, to, weekdays: changed } : { from, weekdays: changed });
+    periods.push(until ? { from, to: until, weekdays: changed } : { from, weekdays: changed });
   }
 
   const result: ParsedOperatingHours = { scheduleType: 'scheduled', weekdays, holiday, exceptions };

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { explicitClosedWeekdays, parseHours } from './parseHours';
+import { closureNotes, explicitClosedWeekdays, parseHours } from './parseHours';
 import type { Weekday } from '../types';
 
 const ORDER: Weekday[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
@@ -1020,9 +1020,12 @@ describe('parseHours — 코드 리뷰 회귀', () => {
     parseHours(text, year).exceptions.filter(e => !e.schedule.isOpen).map(e => e.date);
 
   it('날짜 예외로 못 읽은 날짜의 요일은 예전처럼 매주 닫는다', () => {
-    // 그 날 하루를 놓쳐 틀린 "가능"이 나오는 것보다 낫다
-    expect(openDays('10:00~18:00, 2026-11-21(토) 휴관')).not.toContain('sat');
+    // 그 날 하루를 놓쳐 틀린 "가능"이 나오는 것보다 낫다 (엔진은 closureNotes 의 uncertain 으로 확인 필요에 둔다)
+    expect(openDays('10:00~18:00, 21일(토) 휴관')).not.toContain('sat');
     expect(openDays('10:00~18:00, 20(금), 21(토) 휴관')).not.toContain('fri');
+    // 연도까지 적은 하이픈 날짜는 그날만 닫는다
+    expect(openDays('10:00~18:00, 2026-11-21(토) 휴관')).toContain('sat');
+    expect(closedDates('10:00~18:00, 2026-11-21(토) 휴관')).toEqual(['2026-11-21']);
     // 날짜 예외가 된 날짜는 그 날만 닫는다
     expect(openDays('10:00~18:00, 11월 20일(금)~21일(토) 휴관')).toContain('fri');
     expect(closedDates('10:00~18:00, 11월 20일(금)~21일(토) 휴관')).toEqual(['2026-11-20']);
@@ -1204,5 +1207,96 @@ describe('parseHours — 조건부 휴관과 기간 시작 요일', () => {
   it('"12.1.(화)부터" 의 화요일은 휴관 요일이 아니다', () => {
     expect(openDays('10:00~18:00, 2026.12.1.(화)부터 매주 월요일 휴관')).toContain('tue');
     expect(openDays('10:00~18:00 / 12.1.(화)부터 월요일 휴관')).toContain('tue');
+  });
+
+  it('"12.1.(화)부터 12.31.(목)까지" 의 끝 날짜 요일(목)도 휴관 요일이 아니다', () => {
+    expect(openDays('10:00~18:00 / 12.1.(화)부터 12.31.(목)까지 휴관')).toEqual(ORDER);
+    expect(openDays('10:00~18:00 / 12.1.(화)부터 12.31.(목)까지 월요일 휴관')).toEqual([
+      'tue', 'wed', 'thu', 'fri', 'sat', 'sun',
+    ]);
+  });
+
+  it('"2026-01-04(화) ~ 2026-02-05(토) 11:00~15:00" 의 하이픈 날짜는 하루 예외로 읽지 않는다', () => {
+    const r = parseHours('2026-01-04(화) ~ 2026-02-05(토) 11:00~15:00', 2026);
+    expect(r.exceptions).toEqual([]);
+    expect(span('2026-01-04(화) ~ 2026-02-05(토) 11:00~15:00', 'mon')).toBe('11:00-15:00');
+  });
+});
+
+describe('closureNotes — 해석 결과만으로 구분이 안 되는 휴관 말', () => {
+  const notesOf = (text: string) => closureNotes(text, 2026, 2027);
+
+  it('explicit 는 explicitClosedWeekdays 와 같다', () => {
+    const text = '10:00~18:00 / 11월 21일(월) 휴관, 매주 화요일 휴관';
+    expect(notesOf(text).explicit).toEqual(explicitClosedWeekdays(text, 2026, 2027));
+    expect(notesOf(text).explicit).toEqual(['tue']);
+  });
+
+  it('uncertain: 날짜를 못 정해 매주 닫은 요일 ("21일(토)", 요일이 안 맞는 "11월 21일(월)")', () => {
+    expect(notesOf('10:00~18:00 / 21일(토) 휴관')).toMatchObject({ explicit: [], uncertain: ['sat'] });
+    expect(notesOf('10:00~18:00 / 11월 21일(월) 휴관')).toMatchObject({ explicit: [], uncertain: ['mon'] });
+    // 날짜 예외로 옮긴 날짜는 그날만 닫으므로 요일이 남지 않는다
+    expect(notesOf('10:00~18:00 / 11.21(토) 휴관').uncertain).toEqual([]);
+    expect(notesOf('10:00~18:00 / 2026-11-21(토) 휴관').uncertain).toEqual([]);
+  });
+
+  it('uncertain 에는 따로 휴관이라 적은 요일을 넣지 않는다', () => {
+    expect(notesOf('10:00~18:00 매주 월요일, 11월 21일(월) 휴관')).toMatchObject({ explicit: ['mon'], uncertain: [] });
+  });
+
+  it('afterHoliday: 공휴일 뒤 다른 날을 쉬는 조건의 주어 요일', () => {
+    expect(notesOf('9:30 ~ 17:30 매주 월요일 휴관(월요일이 공휴일인 경우 화요일에 휴관)').afterHoliday).toEqual(['mon']);
+    expect(notesOf('10:00~18:00 월요일 휴관(월요일이 공휴일이면 이튿날 휴관)').afterHoliday).toEqual(['mon']);
+    // 주어가 없으면 매주 휴관 요일, 그것도 없으면 모든 요일
+    expect(notesOf('10:00~18:00 월요일 휴관(공휴일인 경우 다음 평일 휴관)').afterHoliday).toEqual(['mon']);
+    expect(notesOf('10:00~18:00 (공휴일인 경우 다음날 휴관)').afterHoliday).toEqual(ORDER);
+    // 다른 날을 말하지 않으면 공휴일 휴관(holiday)이다
+    expect(notesOf('10:00~18:00 일요일이 공휴일일 때 휴관').afterHoliday).toEqual([]);
+    expect(notesOf('10:00~18:00 월요일 휴관, 월요일이 공휴일인 경우 정상 개관').afterHoliday).toEqual([]);
+  });
+
+  it('"이튿날" 도 다른 날이다 (공휴일 전체를 닫지 않는다)', () => {
+    expect(parseHours('10:00~18:00 월요일 휴관(월요일이 공휴일이면 이튿날 휴관)', 2026).holiday).toBeNull();
+  });
+
+  it('"매주 월요일(공휴일인 경우 개관) 휴관" 은 공휴일 휴관이 아니다', () => {
+    const r = parseHours('10:00~18:00 매주 월요일(공휴일인 경우 개관) 휴관', 2026);
+    expect(r.holiday).toBeNull();
+    expect(r.weekdays.mon.isOpen).toBe(false);
+    expect(notesOf('10:00~18:00 매주 월요일(공휴일인 경우 개관) 휴관')).toMatchObject({ explicit: ['mon'], afterHoliday: [] });
+    // 부정이 붙은 "운영하지 않고 휴관" 은 공휴일 휴관이다
+    expect(parseHours('10:00~18:00, 공휴일인 경우 운영하지 않고 휴관', 2026).holiday).toEqual({ isOpen: false, intervals: [] });
+  });
+
+  it('closedPeriods: "N일부터 휴관", "N일부터 M일까지 휴관"', () => {
+    expect(notesOf('10:00~18:00 / 12.1.(화)부터 휴관').closedPeriods).toEqual([{ from: '2026-12-01' }]);
+    expect(notesOf('10:00~18:00 / 12.1.(화)부터 12.31.(목)까지 휴관').closedPeriods).toEqual([
+      { from: '2026-12-01', to: '2026-12-31' },
+    ]);
+    // 요일만 닫는 기간 절은 기간째 닫은 것이 아니다
+    expect(notesOf('10:00~18:00 / 12.1.(화)부터 월요일 휴관').closedPeriods).toEqual([]);
+  });
+
+  it('closedPeriods: 뒤에 다른 "N일부터" 절이 있으면 그 전날까지 (해석 결과 periods 의 to 도 같다)', () => {
+    const text = '10:00~18:00 / 12.1.(화)부터 휴관 / 12.15.(화)부터 정상 운영';
+    expect(notesOf(text).closedPeriods).toEqual([{ from: '2026-12-01', to: '2026-12-14' }]);
+    expect(parseHours(text, 2026, 2027).periods?.map(p => [p.from, p.to])).toEqual([['2026-12-01', '2026-12-14']]);
+  });
+
+  it('closedPeriods: "휴관일 변경", "휴관 없이" 는 기간째 닫는 것이 아니다', () => {
+    for (const text of [
+      '10:00~18:00 월요일 휴관 / 12.1.(화)부터 휴관일 변경: 매주 화요일',
+      '10:00~18:00 월요일 휴관 / 1.5.(월)부터 휴관 없이 운영',
+    ]) {
+      expect(notesOf(text).closedPeriods).toEqual([]);
+      const allClosed = (parseHours(text, 2026, 2027).periods ?? []).filter(p => ORDER.every(d => !p.weekdays[d].isOpen));
+      expect(allClosed).toEqual([]);
+    }
+  });
+
+  it('해석기가 못 읽는 문구는 모두 비어 있다', () => {
+    expect(notesOf('매주 월요일 휴관(월요일이 공휴일인 경우 화요일 휴관)')).toEqual({
+      explicit: [], uncertain: [], afterHoliday: [], closedPeriods: [],
+    });
   });
 });

@@ -242,6 +242,11 @@ const result = judgeResolved({ exhibition: ex, date, stayStart, stayEnd, holiday
     - 그날 일정을 넣는 요일 키는 판정에 쓸 요일(`effectiveWeekday`)입니다. 공휴일이고 시설에 `holidayAs`가 있으면 실제 요일이 아니라 `holidayAs` 요일 키에 넣습니다(`trustForDate`의 `wd`).
     - 그날 일정을 믿을 수 있으면 그 일정으로, "모름"이면 지금처럼 믿지 않는 요일로 다룹니다.
     - 확실히 쉬는 날(날짜 예외가 휴관, 공휴일 규칙이 휴관, 몇째 주에 해당하지 않음)은 그 날짜를 `closed.dates`에 넣어 `CLOSED_DATE`로 막습니다. 시설도 그날 쉬면 시설 사유를 그대로 둡니다.
+    - 해석 결과의 `isOpen: false`만으로는 휴관과 "모름"을 가를 수 없어, 원문을 `closureNotes`(`src/lib/parseHours.ts`)로 다시 읽어 나눕니다.
+      - 원문이 그 요일을 휴관이라 함(`explicit`, "월요일 휴관", 공휴일 제외): 불가 + `CLOSED_WEEKDAY`.
+      - 원문이 기간째 닫음(`closedPeriods`, "12.1.(화)부터 휴관"): 공휴일도 불가 + `CLOSED_DATE`.
+      - 원문상 쉴 수도 있음(`uncertain`: 날짜에 붙었지만 날짜를 못 정한 요일 "21일(토) 휴관"의 토요일, `afterHoliday`: "월요일이 공휴일이면 화요일 휴관"에서 조건의 주어 요일(월)에 걸린 공휴일·연휴 다음 날): 그 요일을 시설 시간으로도 채우지 않아 확인 필요 + `MISSING_HOURS`. 시설이 있든 없든 같습니다(채우면 진짜 휴관일이 틀린 가능이 됩니다).
+      - 그날만 적힌 날짜 예외가 있으면 예외가 이깁니다.
     - 회차 요일 규칙: 그날 고른 일정이 회차(`sessions: true`, 쉬는 주 제외)면
       - 결과가 불가면 그대로 둡니다(어긴 조건이 정보 부족보다 우선).
       - 가능·확인 필요면 확인 필요 + `SESSION_DAY` 하나로 바꿉니다. `basis`는 남기고 `entryTime` 등은 뺍니다. 입력 오류(`INVALID_INPUT`)는 그대로 둡니다.

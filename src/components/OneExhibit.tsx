@@ -9,6 +9,7 @@ import { sharedTags, tagsOf } from '../lib/tags'
 import type { JudgeResult, Venue, Weekday } from '../types'
 import ExhibitKeywords from './ExhibitKeywords'
 import SaveButton from './SaveButton'
+import VisitorPattern from './VisitorPattern'
 import './OneExhibit.css'
 
 export type Status = '가능' | '불가' | '확인 필요'
@@ -226,6 +227,7 @@ export function WINDOW() {
                       <div><strong>정보 없음</strong><span>혼잡도</span></div>
                     </div>
                   </div>
+                  {found && <VisitorPattern entry={found} date={query.date} />}
                 </div>
               </div>
             </div>

@@ -194,7 +194,8 @@ async function fetchExhibitions() {
       // 연도 없이 적힌 날짜("11.17(화)")는 전시 시작 연도~종료 연도 중 괄호 안 요일이 맞는 해로 본다
       const year = start ? Number(start.slice(0, 4)) : new Date().getFullYear();
       const endYear = end ? Number(end.slice(0, 4)) : undefined;
-      const operatingHours = parseHours(hoursText, year, endYear);
+      // 기간째 닫는 절("1.5.부터 휴관")은 전시 기간에 걸리는 해로 본다 (엔진의 closureNotes 도 같은 값을 쓴다)
+      const operatingHours = parseHours(hoursText, year, endYear, { start: start || undefined, end: end || undefined });
       if (operatingHours.scheduleType === 'unknown') unknownHours++;
 
       const title = (item.TITLE || '').trim();

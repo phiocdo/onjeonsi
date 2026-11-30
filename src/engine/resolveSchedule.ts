@@ -2,9 +2,9 @@ import type { DaySchedule, JudgeInput, JudgeResult, ParsedOperatingHours, TimeIn
 import { judge, isValidDate, precheck, type ResolvedInterval, type ResolvedVenue } from './judge';
 import { effectiveWeekday, isOpen, venueLastEntry } from './isOpen';
 import { isSessionDay, pickDaySchedule } from './scheduleForDate';
-import { toMinutes, fromMinutes, weekdayOf } from './time';
+import { toMinutes, fromMinutes, weekdayOf, addDays } from './time';
 import { REASONS } from './reasons';
-import { explicitClosedWeekdays } from '../lib/parseHours';
+import { closureNotes, type ClosureNotes } from '../lib/parseHours';
 
 const WEEKDAYS: Weekday[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 
@@ -59,9 +59,11 @@ interface TrustedDay {
 
 /**
  * 요일별 전시 정보. 'closed'는 판정 날짜에 확실히 쉬는 경우(날짜 예외·공휴일 휴관·쉬는 주, 원문이 명시한
- * 휴관 요일)만. 없으면 "모름".
+ * 휴관 요일·휴관 기간)만. 없으면 "모름".
+ * 'unknown'은 원문상 그날 쉴 수도 있는 경우(날짜에 붙은 요일, 공휴일 다음 날 조건부 휴관, 해를 못 정한 휴관 기간). "모름"과 달리
+ * 시설 시간으로도 채우지 않는다(judge가 운영 시간 정보 없음 → 확인 필요). 판정 날짜에만 쓴다.
  */
-type TrustMap = Partial<Record<Weekday, TrustedDay | 'closed'>>;
+type TrustMap = Partial<Record<Weekday, TrustedDay | 'closed' | 'unknown'>>;
 
 /**
  * 하루 일정을 믿을 수 있으면 구간들을 돌려준다. 아니면 null("모름").
@@ -199,7 +201,7 @@ function venueFromExhibition(trusted: TrustMap): ResolvedVenue {
   const intervalsByDay: Partial<Record<Weekday, ResolvedInterval[]>> = {};
   for (const wd of WEEKDAYS) {
     const t = trusted[wd];
-    if (!t || t === 'closed') continue;
+    if (!t || t === 'closed' || t === 'unknown') continue;
     const list = t.intervals.map(({ interval, close }) => {
       const out: ResolvedInterval = { open: interval.open, close: interval.close };
       const la = interval.lastAdmission;
@@ -241,6 +243,8 @@ function mergeVenue(venue: Venue, trusted: TrustMap): ResolvedVenue {
     const vh = base.hours?.[wd];
     if (!vh) continue; // 시설에 없는 요일은 전시가 있어도 넣지 않는다
     const t = trusted[wd];
+    // 원문상 그날 쉴 수도 있으면 시설 시간으로 채우지 않는다. 채우면 진짜 휴관일이 틀린 "가능"이 된다
+    if (t === 'unknown') continue;
     const vOpen = toMinutes(vh.open);
     const vClose = toMinutes(vh.close);
 
@@ -335,17 +339,27 @@ export function mentionsSessionEntry(hoursText: string | undefined): boolean {
   return false;
 }
 
-/** explicitClosedWeekdays 결과. 같은 문구를 판정마다 다시 해석하지 않게 둔다(순수 함수 결과라 안전하다). */
-const explicitCache = new Map<string, Weekday[]>();
+/** closureNotes 결과. 같은 문구를 판정마다 다시 해석하지 않게 둔다(순수 함수 결과라 안전하다). */
+const notesCache = new Map<string, ClosureNotes>();
 
-function explicitClosed(hoursText: string, year: number, endYear: number | undefined): Weekday[] {
-  const key = `${year}|${endYear ?? ''}|${hoursText}`;
-  let days = explicitCache.get(key);
-  if (!days) {
-    days = explicitClosedWeekdays(hoursText, year, endYear);
-    explicitCache.set(key, days);
+/**
+ * 전시 원문의 휴관 말 종류(closureNotes). 원문이나 시작 연도가 없으면 null.
+ * 수집 스크립트(fetch-exhibitions)가 parseHours에 넘기는 값과 같게: 시작 연도, 종료 연도(없으면 생략),
+ * 전시 기간(시작일·종료일, 기간째 닫는 절의 해를 고를 때 쓴다)
+ */
+function notesOf(exhibition: JudgeInput['exhibition']): ClosureNotes | null {
+  const text = exhibition.hoursText;
+  if (!text || !/^\d{4}/.test(exhibition.start ?? '')) return null;
+  const year = Number(exhibition.start.slice(0, 4));
+  const endYear = /^\d{4}/.test(exhibition.end ?? '') ? Number(exhibition.end.slice(0, 4)) : undefined;
+  const span = { start: exhibition.start, end: exhibition.end || undefined };
+  const key = `${exhibition.start}|${exhibition.end ?? ''}|${text}`;
+  let notes = notesCache.get(key);
+  if (!notes) {
+    notes = closureNotes(text, year, endYear, span);
+    notesCache.set(key, notes);
   }
-  return days;
+  return notes;
 }
 
 /**
@@ -354,7 +368,7 @@ function explicitClosed(hoursText: string, year: number, endYear: number | undef
  *   날짜 예외·공휴일 일정·몇째 주 규칙은 이미 trustForDate가 따로 다룬다
  * - 공휴일에는 보지 않는다. "월요일 휴관(공휴일이면 개관)"처럼 공휴일에는 달라질 수 있고,
  *   해석기가 읽은 공휴일 규칙(holiday)이 있으면 그것을 따르며, 없으면 지금처럼 "모름"으로 둔다
- * - 원문 요일은 parseHours와 같은 규칙(explicitClosedWeekdays, 전시 시작·종료 연도)으로 읽는다.
+ * - 원문 요일은 parseHours와 같은 규칙(closureNotes의 explicit, 전시 시작·종료 연도)으로 읽는다.
  *   저장된 해석 결과를 다시 만들지 않아도 된다
  */
 function explicitClosedOn(
@@ -363,16 +377,70 @@ function explicitClosedOn(
   date: string,
   holidays: string[],
 ): boolean {
-  const text = exhibition.hoursText;
-  if (!text || holidays.includes(date)) return false;
+  if (holidays.includes(date)) return false;
+  const notes = notesOf(exhibition);
+  if (!notes) return false;
   const picked = pickDaySchedule(hours, date, holidays);
   if (!picked || picked.offWeek || picked.schedule.isOpen !== false) return false;
   if (picked.source !== 'weekday' && picked.source !== 'period') return false;
-  // 수집 스크립트(fetch-exhibitions)가 parseHours에 넘기는 값과 같게: 시작 연도, 종료 연도(없으면 생략)
-  const year = /^\d{4}/.test(exhibition.start ?? '') ? Number(exhibition.start.slice(0, 4)) : null;
-  const endYear = /^\d{4}/.test(exhibition.end ?? '') ? Number(exhibition.end.slice(0, 4)) : undefined;
-  if (year === null) return false;
-  return explicitClosed(text, year, endYear).includes(weekdayOf(date));
+  return notes.explicit.includes(weekdayOf(date));
+}
+
+/**
+ * 원문이 기간째 닫은 날인지("12.1.(화)부터 휴관", "12.1.(화)부터 12.31.(목)까지 휴관"). 맞으면 확실한 휴관이다.
+ * - 해석 결과에서 그날 일정이 isOpen: false일 때만. 그날만 여는 날짜 예외가 있으면 예외가 이긴다
+ * - 공휴일도 닫는다. 기간째 쉬는 동안에는 공휴일도 쉰다
+ */
+function closedPeriodOn(
+  hours: ParsedOperatingHours,
+  exhibition: JudgeInput['exhibition'],
+  date: string,
+  holidays: string[],
+): boolean {
+  const notes = notesOf(exhibition);
+  if (!notes || notes.closedPeriods.length === 0) return false;
+  const picked = pickDaySchedule(hours, date, holidays);
+  if (!picked || picked.source === 'exception' || picked.schedule.isOpen !== false) return false;
+  return notes.closedPeriods.some((p) => p.from <= date && (p.to === undefined || date <= p.to));
+}
+
+/**
+ * 원문상 그날 쉴 수도 있는지. 맞으면 그날은 시설 시간으로도 채우지 않는다(확인 필요).
+ * - 해석기가 날짜에 붙은 요일을 매주 닫은 요일(closureNotes의 uncertain, "21일(토) 휴관"의 토)이고,
+ *   그날 일정이 기본 요일·기간 일정의 휴관일 때. 그 주의 그 요일이 휴관일일 수 있다
+ * - 조건부 휴관("월요일이 공휴일이면 화요일 휴관")이 있고, 바로 앞 공휴일(연휴면 연휴 전체) 중 하루가 조건의
+ *   주어 요일(closureNotes의 afterHoliday)일 때. 연휴가 이어지면 쉬는 날이 그 다음 날로 밀리기도 해서 연휴째 본다
+ * - 원문이 기간째 닫았는데 어느 해인지 못 정한 기간(closureNotes의 uncertainPeriods) 중 하나에 들 때.
+ *   상설전의 "12.1.(화)부터 휴관"처럼 후보 해가 여럿이다. 해석 결과가 그날을 열어 두었어도 본다
+ * 그날만 따로 적힌 날짜 예외가 있으면 예외를 따른다.
+ */
+function mayBeClosedOn(
+  hours: ParsedOperatingHours,
+  exhibition: JudgeInput['exhibition'],
+  date: string,
+  holidays: string[],
+): boolean {
+  const notes = notesOf(exhibition);
+  if (!notes) return false;
+  const picked = pickDaySchedule(hours, date, holidays);
+  if (!picked || picked.source === 'exception') return false;
+  if (notes.uncertainPeriods.some((p) => p.from <= date && (p.to === undefined || date <= p.to))) return true;
+  if (notes.afterHoliday.length > 0 && afterHolidayOn(notes.afterHoliday, date, holidays)) return true;
+  if (picked.offWeek || picked.schedule.isOpen !== false) return false;
+  if (picked.source !== 'weekday' && picked.source !== 'period') return false;
+  return notes.uncertain.includes(weekdayOf(date));
+}
+
+// 연휴를 거슬러 볼 최대 일수. 설·추석 연휴에 대체공휴일이 붙어도 이보다 길지 않다
+const MAX_HOLIDAY_RUN = 10;
+
+/** 판정 날짜 바로 앞 공휴일(연휴면 연휴 전체) 중 하루라도 그 요일인지. 전날이 공휴일이 아니면 false */
+function afterHolidayOn(subjects: readonly Weekday[], date: string, holidays: string[]): boolean {
+  let day = addDays(date, -1);
+  for (let i = 0; i < MAX_HOLIDAY_RUN && holidays.includes(day); i++, day = addDays(day, -1)) {
+    if (subjects.includes(weekdayOf(day))) return true;
+  }
+  return false;
 }
 
 /**
@@ -478,6 +546,12 @@ function judgeWithoutVenue(input: Omit<JudgeInput, 'venue'>, sessionDate: boolea
  *
  * 플래그가 true이고 원문이 판정 날짜의 요일을 분명히 휴관이라고 했으면(explicitClosedOn, 공휴일 제외)
  * 시설이 그날 열어도 그 요일 휴관(불가, CLOSED_WEEKDAY)이다. merged도 같다(휴관은 어느 쪽이든 닫힘).
+ * 원문이 기간째 닫은 날("12.1.(화)부터 휴관", closedPeriodOn)도 시설과 관계없이 불가(CLOSED_DATE)다.
+ *
+ * 플래그가 true이고 원문상 그날 쉴 수도 있으면(mayBeClosedOn: 날짜에 붙은 요일 "21일(토) 휴관"의 토요일,
+ * 조건부 휴관 "월요일이 공휴일이면 화요일 휴관"의 월요일 공휴일·연휴 다음 날, 해를 못 정한 휴관 기간
+ * 상설전의 "12.1.(화)부터 휴관") 그 요일은 시설 시간으로 채우지 않는다.
+ * 시설이 그날 쉬지 않으면 확인 필요(MISSING_HOURS)다. 시설이 있든 없든 같다.
  *
  * 플래그가 true인데 해석기가 문구를 읽지 못했고(hoursUnread) 원문에 입장 회차 말이 있으면
  * (mentionsSessionEntry) 시설 시간으로 판정한 결과에 회차 요일 규칙(applySessionDay)을 적용한다.
@@ -529,12 +603,19 @@ function datedVenue(
   const trusted = trustForDate(hours, input.date, input.holidays, wd);
   // 원문이 그 요일을 분명히 휴관이라고 했으면(공휴일 아님) 그날도 확실한 휴관이다
   const weekdayClosed = trusted[wd] !== 'closed' && explicitClosedOn(hours, input.exhibition, input.date, input.holidays);
-  if (weekdayClosed) trusted[wd] = 'closed';
+  if (weekdayClosed) {
+    trusted[wd] = 'closed';
+  } else if (trusted[wd] !== 'closed') {
+    // 원문이 기간째 닫은 날도 확실한 휴관이다(지정 휴관일, CLOSED_DATE)
+    if (closedPeriodOn(hours, input.exhibition, input.date, input.holidays)) trusted[wd] = 'closed';
+    // 원문상 그날 쉴 수도 있으면 시설 시간으로 채우지 않는다(확인 필요)
+    else if (mayBeClosedOn(hours, input.exhibition, input.date, input.holidays)) trusted[wd] = 'unknown';
+  }
   const built = build(src.venue, trusted, src.options);
   let venue = built.venue;
   // 전시가 그날 확실히 쉬면 막는다. 시설이 이미 쉬는 날이면 시설 사유를 그대로 둔다(교집합: 어느 쪽이든 닫힘)
   // - 원문의 휴관 요일 → 그 요일 정기 휴관(CLOSED_WEEKDAY). 공휴일이 아니므로 ifHoliday는 상관없다
-  // - 날짜 예외·공휴일 휴관·쉬는 주 → 지정 휴관일(CLOSED_DATE)
+  // - 날짜 예외·공휴일 휴관·쉬는 주·원문의 휴관 기간 → 지정 휴관일(CLOSED_DATE)
   if (venue && trusted[wd] === 'closed' && isOpen(venue, input.date, input.holidays).status !== 'closed') {
     venue = {
       ...venue,

@@ -6,14 +6,13 @@ import SavedMenu from './SavedMenu'
 type TAB = {
   TO: string
   LABEL: string
-  KEY: 'around' | 'all' | 'when' | 'archive' | 'team'
+  KEY: 'around' | 'all' | 'archive' | 'team'
   END: boolean
 }
 
 const TABS: TAB[] = [
   { TO: '/', LABEL: '내 주변', KEY: 'around', END: true },
   { TO: '/overview', LABEL: '한눈에', KEY: 'all', END: false },
-  { TO: '/when', LABEL: '언제 갈까', KEY: 'when', END: false },
   { TO: '/archive', LABEL: '아카이브', KEY: 'archive', END: false },
 ]
 

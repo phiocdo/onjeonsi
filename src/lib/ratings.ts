@@ -78,9 +78,11 @@ export interface SeedReviewInput {
   venueId: string;
   rating: number;
   visitMinutes: number;
+  // 시연용 예시 태그 (화면 키워드 칩 표시에만 쓴다. 별점 집계·추천에는 넣지 않는다)
+  tags?: string[];
 }
 
-/** 시드 형식 → 기록 형식 */
+/** 시드 형식 → 기록 형식 (tags는 옮기지 않는다) */
 export function fromSeedReview(r: SeedReviewInput): RatingRecord {
   return {
     exhibitionId: r.exhibitionId,

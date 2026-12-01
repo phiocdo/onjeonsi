@@ -127,6 +127,29 @@
   font-weight: 600;
 }
 
+/* 시연용 예시 기록의 태그: 채움 없는 점선 테두리로 실제 사용자 태그(채운 칩)와 구분한다.
+   판정 색(초록·빨강·노랑)은 쓰지 않는다 */
+.one-keyword.example {
+  background: transparent;
+  border: 1px dashed #9ca3af;
+  color: #4b5563;
+  padding: 0 6px;
+}
+
+/* 예시 칩 묶음: 앞에 작은 회색 "예시" 글자를 한 번 붙인다 (.one-keywords와 같은 간격으로 줄바꿈) */
+.one-keyword-group {
+  align-items: center;
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.one-keyword-label {
+  color: #6b7280;
+  font-size: 0.7rem;
+  line-height: 1.6;
+}
+
 .one-keywords {
   display: flex;
   flex-wrap: wrap;

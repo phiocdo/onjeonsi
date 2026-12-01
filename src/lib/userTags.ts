@@ -37,8 +37,20 @@ export interface UserTagStat {
   users: number;
 }
 
-/** 카드·상세 창에 보일 키워드. user는 사용자 태그, topic은 #71 주제 태그 */
-export type ExhibitKeyword = { kind: 'user'; tag: string; users: number } | { kind: 'topic'; tag: string };
+/** 시연용 예시 기록(data/reviews/seed.json)의 태그 통계 한 줄: 한 전시의 예시 기록 중 이 태그가 달린 건수 */
+export interface ExampleTagStat {
+  tag: string;
+  count: number;
+}
+
+/**
+ * 카드·상세 창에 보일 키워드. user는 사용자 태그, example은 시연용 예시 기록의 태그, topic은 #71 주제 태그.
+ * example은 실제 사용자 기록이 아니므로 화면에서 사용자 태그와 다르게 보여야 한다.
+ */
+export type ExhibitKeyword =
+  | { kind: 'user'; tag: string; users: number }
+  | { kind: 'example'; tag: string; count: number }
+  | { kind: 'topic'; tag: string };
 
 // 한글·영문·숫자·공백·가운뎃점(·) 외 문자
 const DISALLOWED = /[^\p{Script=Hangul}A-Za-z0-9\s·]/gu;
@@ -80,13 +92,16 @@ export function normalizeTags(list: unknown): string[] {
 
 /**
  * 전시 하나에 보일 키워드를 최대 max개 고른다.
- * 서버 사용자 태그(users 많은 순, 같으면 받은 순서)를 먼저 넣고, 모자라면 주제 태그(tagsOf 순서)로 채운다.
- * 같은 글자의 태그는 한 번만 넣는다(사용자 태그가 먼저).
+ * 서버 사용자 태그(users 많은 순, 같으면 받은 순서)를 먼저 넣고,
+ * 서버 사용자 태그가 하나도 없을 때만 예시 태그(exampleTags, count 많은 순, 같으면 받은 순서)를 넣고,
+ * 모자라면 주제 태그(tagsOf 순서)로 채운다.
+ * 같은 글자의 태그는 한 번만 넣는다(앞 순서가 먼저).
  */
 export function pickKeywords(
   userTags: readonly UserTagStat[] | undefined,
   topicTags: readonly string[],
   max: number = MAX_KEYWORDS,
+  exampleTags: readonly ExampleTagStat[] | undefined = undefined,
 ): ExhibitKeyword[] {
   const out: ExhibitKeyword[] = [];
   const seen = new Set<string>();
@@ -96,6 +111,14 @@ export function pickKeywords(
     if (seen.has(tag)) continue;
     seen.add(tag);
     out.push({ kind: 'user', tag, users: n });
+  }
+  // 예시 태그는 실제 사용자 태그가 전혀 없을 때만 (실제 기록과 섞어 보이지 않게)
+  const examples = users.length === 0 ? [...(exampleTags ?? [])].sort((a, b) => b.count - a.count) : [];
+  for (const { tag, count } of examples) {
+    if (out.length >= max) return out;
+    if (seen.has(tag)) continue;
+    seen.add(tag);
+    out.push({ kind: 'example', tag, count });
   }
   for (const tag of topicTags) {
     if (out.length >= max) return out;

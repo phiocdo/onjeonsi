@@ -1,14 +1,16 @@
 /**
  * 상세 창 '관람 메모' 구역(src/components/VisitorMemos.tsx)에 보여 줄 메모.
  *
- * 지금은 시연용 예시 기록(data/reviews/seed.json)의 memo만 쓴다(kind 'example').
- * 실제 사용자의 아카이브 기록 메모(VisitRecord.note)는 공유하지 않기로 했으므로 여기서 읽지 않는다.
- * 나중에 '동의한 사용자의 메모 익명 공유'를 붙이면 kind에 'shared'를 더하고, 출처를 따로 받아 합친다.
+ * - kind 'example': 시연용 예시 기록(data/reviews/seed.json)의 memo
+ * - kind 'shared': 관람객이 익명 공개에 동의한 메모(서버 get_exhibition_memos, sharedRatings.ts fetchExhibitionMemos).
+ *   작성자·날짜는 받지도 보여 주지도 않는다.
+ * 고르는 규칙은 pickVisitorMemos: 공개 메모가 있으면 그것만, 없으면 예시 기록(level 'seed')일 때만 예시 메모.
  */
 import seedJson from '../../data/reviews/seed.json';
-import type { SeedReviewInput } from './ratings';
+import type { RatingLevel, SeedReviewInput } from './ratings';
+import type { ExhibitionMemo } from './sharedRatings';
 
-export type VisitorMemoKind = 'example';
+export type VisitorMemoKind = 'example' | 'shared';
 
 export type VisitorMemo = {
   text: string;
@@ -48,4 +50,28 @@ export function memosFor(
   source: ReadonlyMap<string, readonly VisitorMemo[]> = SEED_MEMOS,
 ): readonly VisitorMemo[] {
   return source.get(exhibitionId) ?? NONE;
+}
+
+/** 서버 공개 메모 → 화면 메모 (kind 'shared', 받은 순서 = 최신순) */
+export function toSharedMemos(rows: readonly ExhibitionMemo[]): VisitorMemo[] {
+  return rows.map((r) => ({ text: r.memo, rating: r.stars, kind: 'shared' }));
+}
+
+export type VisitorMemoSelection = { kind: 'shared' | 'example'; memos: readonly VisitorMemo[] } | null;
+
+/**
+ * 상세 창에 보여 줄 메모를 고른다.
+ * - 공개 메모(shared)가 1개 이상이면 공개 메모만 (예시 메모는 숨긴다)
+ * - 공개 메모가 0개이거나 아직 받는 중(undefined)이면, 별점 요약이 예시 기록(level 'seed')일 때만 예시 메모
+ * - 그 밖에는 null (구역을 그리지 않는다)
+ */
+export function pickVisitorMemos(
+  exhibitionId: string,
+  level: RatingLevel | undefined,
+  shared: readonly ExhibitionMemo[] | undefined,
+  source: ReadonlyMap<string, readonly VisitorMemo[]> = SEED_MEMOS,
+): VisitorMemoSelection {
+  if (shared && shared.length > 0) return { kind: 'shared', memos: toSharedMemos(shared) };
+  const examples = level === 'seed' ? memosFor(exhibitionId, source) : NONE;
+  return examples.length ? { kind: 'example', memos: examples } : null;
 }

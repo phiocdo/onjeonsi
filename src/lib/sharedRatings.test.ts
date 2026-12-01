@@ -19,8 +19,11 @@ vi.mock('./supabase', () => ({
 
 import {
   deleteMyShared,
+  fetchExhibitionMemos,
   fetchStats,
+  getCachedExhibitionMemos,
   getCachedStats,
+  parseExhibitionMemoRows,
   refreshStats,
   resetStatsCache,
   shareRating,
@@ -357,13 +360,14 @@ describe('shareRating 태그', () => {
     expect((upsert.mock.calls[0][0] as { tags: string[] }).tags).toEqual(['조용함', 'date', 'a', 'b', 'c']);
   });
 
-  it('메모 같은 다른 값은 보내지 않는다', async () => {
+  it('note 같은 다른 값은 보내지 않는다 (memo 키는 항상 있고 넘기지 않았으면 null)', async () => {
     const { client, upsert } = makeMockClient();
     mockClient = client;
     const input = { exhibitionId: 'ex-1', venueId: null, stars: 4, minutes: 60, tags: ['조용함'], note: '비밀 메모' };
     await shareRating(input);
     const sent = upsert.mock.calls[0][0] as Record<string, unknown>;
-    expect(Object.keys(sent).sort()).toEqual(['exhibition_id', 'minutes', 'stars', 'tags', 'venue_id']);
+    expect(Object.keys(sent).sort()).toEqual(['exhibition_id', 'memo', 'minutes', 'stars', 'tags', 'venue_id']);
+    expect(sent.memo).toBeNull();
     expect(JSON.stringify(sent)).not.toContain('비밀 메모');
   });
 });
@@ -433,11 +437,12 @@ describe('shareRating', () => {
         stars: 4,
         minutes: 90,
         tags: [],
+        memo: null,
       },
       { onConflict: 'exhibition_id,user_id' },
     );
     const sentRow = upsert.mock.calls[0][0] as Record<string, unknown>;
-    expect(Object.keys(sentRow).sort()).toEqual(['exhibition_id', 'minutes', 'stars', 'tags', 'venue_id']);
+    expect(Object.keys(sentRow).sort()).toEqual(['exhibition_id', 'memo', 'minutes', 'stars', 'tags', 'venue_id']);
     expect('user_id' in sentRow).toBe(false);
   });
 
@@ -462,6 +467,7 @@ describe('shareRating', () => {
         stars: 5,
         minutes: 120,
         tags: [],
+        memo: null,
       },
       { onConflict: 'exhibition_id,user_id' },
     );
@@ -555,5 +561,176 @@ describe('deleteMyShared', () => {
     expect(from).toHaveBeenCalledWith('shared_ratings');
     expect(del).toHaveBeenCalledTimes(1);
     expect(eq).toHaveBeenCalledWith('user_id', 'u-1');
+  });
+});
+
+describe('shareRating 메모', () => {
+  const base = { exhibitionId: 'ex-1', venueId: null, stars: 4, minutes: 60 };
+  const sentMemo = (upsert: ReturnType<typeof vi.fn>) => (upsert.mock.calls[0][0] as { memo: unknown }).memo;
+
+  it('memo를 넘기지 않거나 null이면 memo: null을 보낸다 (키는 항상 있어 서버의 예전 메모를 지운다)', async () => {
+    for (const memo of [undefined, null]) {
+      const { client, upsert } = makeMockClient();
+      mockClient = client;
+      await shareRating({ ...base, memo });
+      const sent = upsert.mock.calls[0][0] as Record<string, unknown>;
+      expect('memo' in sent).toBe(true);
+      expect(sent.memo).toBeNull();
+    }
+  });
+
+  it('정상 메모는 정리한 값을 보낸다', async () => {
+    const { client, upsert } = makeMockClient();
+    mockClient = client;
+    await shareRating({ ...base, memo: '  조용해서 좋았어요\n\n\n\n\n\n추천  ' });
+    expect(sentMemo(upsert)).toBe('조용해서 좋았어요\n\n\n\n추천');
+  });
+
+  it('링크·전화번호·300자 초과·빈 메모는 다시 검사해 null로 보낸다', async () => {
+    for (const memo of ['www.example.com', 'https://a.kr', '010-1234-5678', '가'.repeat(301), '   ']) {
+      const { client, upsert } = makeMockClient();
+      mockClient = client;
+      const res = await shareRating({ ...base, memo });
+      expect(res).toEqual({ ok: true });
+      expect(sentMemo(upsert), memo).toBeNull();
+    }
+  });
+
+  it('서버가 memo 검사로 거부하면 memo_rejected (이유를 화면이 보여 준다)', async () => {
+    const { client, upsert } = makeMockClient();
+    upsert.mockResolvedValue({ error: { code: '23514', message: 'new row for relation "shared_ratings" violates check constraint "shared_ratings_memo_check"' } });
+    mockClient = client;
+    expect(await shareRating({ ...base, memo: '정상처럼 보이는 메모' })).toEqual({ ok: false, reason: 'memo_rejected' });
+  });
+
+  it('memo를 보내지 않았을 때의 오류는 메모 탓으로 보지 않는다', async () => {
+    const { client, upsert } = makeMockClient();
+    upsert.mockResolvedValue({ error: { code: '23514', message: 'violates check constraint "stars_check"' } });
+    mockClient = client;
+    expect(await shareRating({ ...base })).toEqual({ ok: false, reason: 'violates check constraint "stars_check"' });
+  });
+});
+
+describe('fetchExhibitionMemos', () => {
+  function withMemoRpc(impl: (name: string, args?: unknown) => unknown) {
+    const made = makeMockClient();
+    const memoRpc = vi.fn(impl);
+    made.client.rpc = vi.fn((name: string, args?: unknown) => memoRpc(name, args));
+    mockClient = made.client;
+    return { ...made, memoRpc };
+  }
+
+  it('Supabase가 없으면 빈 배열 (요청 없음)', async () => {
+    expect(await fetchExhibitionMemos('ex-1')).toEqual([]);
+  });
+
+  it('get_exhibition_memos를 전시 id로 부르고, 메모·별점만 옮긴다 (user_id·날짜는 버림)', async () => {
+    const { memoRpc } = withMemoRpc(async () => ({
+      data: [
+        { memo: '최신 메모', stars: 5, user_id: 'u-1', updated_at: '2026-11-30' },
+        { memo: '  앞뒤 공백  ', stars: '3' },
+      ],
+      error: null,
+    }));
+    const list = await fetchExhibitionMemos('ex-1');
+    expect(memoRpc).toHaveBeenCalledWith('get_exhibition_memos', { p_exhibition_id: 'ex-1' });
+    expect(list).toEqual([
+      { memo: '최신 메모', stars: 5 },
+      { memo: '앞뒤 공백', stars: 3 },
+    ]);
+    expect(JSON.stringify(list)).not.toContain('u-1');
+  });
+
+  it('응답 검증: 문자열 1~300자, 별점 1~5 정수만 (나머지 행은 버림)', () => {
+    expect(
+      parseExhibitionMemoRows([
+        { memo: '좋음', stars: 4 },
+        { memo: '', stars: 4 },
+        { memo: '   ', stars: 4 },
+        { memo: '가'.repeat(301), stars: 4 },
+        { memo: '가'.repeat(300), stars: 4 },
+        { memo: 123, stars: 4 },
+        { memo: '별점 0', stars: 0 },
+        { memo: '별점 6', stars: 6 },
+        { memo: '별점 소수', stars: 4.5 },
+        { memo: '별점 없음' },
+        { memo: '별점 null', stars: null },
+        null,
+        'x',
+      ]),
+    ).toEqual([
+      { memo: '좋음', stars: 4 },
+      { memo: '가'.repeat(300), stars: 4 },
+    ]);
+  });
+
+  it('rpc 오류·예외·배열 아님이면 빈 배열이고 캐시하지 않는다 (다음에 다시 받는다)', async () => {
+    for (const impl of [
+      async () => ({ data: null, error: { message: 'db' } }),
+      async () => {
+        throw new Error('network');
+      },
+      async () => ({ data: { memo: 'x' }, error: null }),
+    ]) {
+      resetStatsCache();
+      const { memoRpc } = withMemoRpc(impl);
+      expect(await fetchExhibitionMemos('ex-1')).toEqual([]);
+      expect(getCachedExhibitionMemos('ex-1')).toBeUndefined();
+      await fetchExhibitionMemos('ex-1');
+      expect(memoRpc).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it('3초 시간 초과면 빈 배열', async () => {
+    vi.useFakeTimers();
+    withMemoRpc(() => new Promise(() => {}));
+    const pending = fetchExhibitionMemos('ex-1');
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await pending).toEqual([]);
+    expect(getCachedExhibitionMemos('ex-1')).toBeUndefined();
+  });
+
+  it('성공하면 전시별로 캐시한다 (같은 전시는 다시 부르지 않고, 동시에 불러도 한 번)', async () => {
+    const { memoRpc } = withMemoRpc(async (_name, args) => ({
+      data: [{ memo: `메모 ${(args as { p_exhibition_id: string }).p_exhibition_id}`, stars: 4 }],
+      error: null,
+    }));
+    const [a, b] = await Promise.all([fetchExhibitionMemos('ex-1'), fetchExhibitionMemos('ex-1')]);
+    expect(a).toBe(b);
+    expect(await fetchExhibitionMemos('ex-1')).toBe(a);
+    expect(getCachedExhibitionMemos('ex-1')).toBe(a);
+    expect((await fetchExhibitionMemos('ex-2'))[0].memo).toBe('메모 ex-2');
+    expect(memoRpc).toHaveBeenCalledTimes(2);
+  });
+
+  it('내가 그 전시를 공유(upsert)하거나 지우면 그 전시 캐시만 비운다, 전체 삭제는 전부', async () => {
+    const { memoRpc, getSession } = withMemoRpc(async () => ({ data: [{ memo: '메모', stars: 4 }], error: null }));
+    getSession.mockResolvedValue({ data: { session: { user: { id: 'u-1' } } }, error: null });
+    await fetchExhibitionMemos('ex-1');
+    await fetchExhibitionMemos('ex-2');
+    expect(memoRpc).toHaveBeenCalledTimes(2);
+
+    await shareRating({ exhibitionId: 'ex-1', venueId: null, stars: 4, minutes: 60, memo: '새 메모' });
+    expect(getCachedExhibitionMemos('ex-1')).toBeUndefined();
+    expect(getCachedExhibitionMemos('ex-2')).toBeDefined();
+
+    await fetchExhibitionMemos('ex-1');
+    await deleteMyShared('ex-1');
+    expect(getCachedExhibitionMemos('ex-1')).toBeUndefined();
+    expect(getCachedExhibitionMemos('ex-2')).toBeDefined();
+
+    await deleteMyShared();
+    expect(getCachedExhibitionMemos('ex-2')).toBeUndefined();
+  });
+
+  it('캐시를 비우기 전에 보낸 요청의 응답은 캐시에 넣지 않는다', async () => {
+    let resolve!: (v: unknown) => void;
+    const { getSession } = withMemoRpc(() => new Promise((r) => (resolve = r)));
+    getSession.mockResolvedValue({ data: { session: { user: { id: 'u-1' } } }, error: null });
+    const pending = fetchExhibitionMemos('ex-1');
+    await shareRating({ exhibitionId: 'ex-1', venueId: null, stars: 4, minutes: 60 });
+    resolve({ data: [{ memo: '예전 메모', stars: 4 }], error: null });
+    expect(await pending).toEqual([{ memo: '예전 메모', stars: 4 }]);
+    expect(getCachedExhibitionMemos('ex-1')).toBeUndefined();
   });
 });

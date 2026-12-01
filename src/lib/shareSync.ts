@@ -11,6 +11,10 @@
  * - saveAndSync / clearAndSync: 브라우저 저장에 성공했을 때만 서버 작업을 보낸다.
  *   저장에 실패했는데 서버에 보내면 새로고침 때 기록은 사라지고 서버 행만 남는다.
  * - backfillShared: 서버 연동(#70) 전부터 공유 중이던 기록을 아카이브 화면을 처음 열 때 한 번 올린다.
+ *   이때 memo는 항상 null이다(메모를 소급해 공개하지 않는다).
+ *
+ * 메모가 서버로 가는 길은 planShareSync의 payload.memo 하나뿐이고, 그 값은 sharedMemoOf(공유·메모 공개 둘 다 동의 +
+ * normalizeSharedMemo 통과)에서만 나온다. shareRating이 보내기 직전에 한 번 더 검사한다.
  *
  * 한계: 대기 작업은 메모리에만 둔다. 새로고침하거나 탭을 닫으면 사라지고, 다시 시도 안내도 없어진다.
  * (localStorage에 남기면 기록 저장 형식과 별개로 관리할 것이 늘어나 이번 범위에서는 하지 않았다.)
@@ -18,6 +22,7 @@
 import type { ArchiveData, VisitRecord } from '../types/records';
 import { browserStorage, clearArchive, loadArchive, saveArchive, type ArchiveStorage } from './archive';
 import { getCatalog, todayInSeoul, type CatalogEntry } from './catalog';
+import { MEMO_REJECTED, normalizeSharedMemo } from './memo';
 import {
   deleteMyShared,
   refreshStats,
@@ -48,12 +53,7 @@ export const DELETE_ALL_KEY = '전체 삭제';
  * 기록은 지우거나 바꾸지 않고 공유 대상에서만 뺀다. 그런 기록만 남으면 delete가 된다.
  */
 export function planShareSync(nextRecords: readonly VisitRecord[], exhibitionId: string, today: string = todayInSeoul()): ShareAction {
-  let latest: VisitRecord | undefined;
-  for (const r of nextRecords) {
-    if (r.exhibitionId !== exhibitionId || !r.shared) continue;
-    if (!isShareableVisitDate(r.date, r.exhibition, today)) continue;
-    if (!latest || r.createdAt > latest.createdAt) latest = r;
-  }
+  const latest = latestSharedRecord(nextRecords, exhibitionId, today);
   if (!latest) return { type: 'delete', exhibitionId };
   return {
     type: 'upsert',
@@ -62,10 +62,46 @@ export function planShareSync(nextRecords: readonly VisitRecord[], exhibitionId:
       venueId: latest.exhibition.venueId,
       stars: latest.rating,
       minutes: latest.visitMinutes,
-      // 그 최신 공유 기록의 태그만 (비공개 기록의 태그는 섞지 않는다). 메모·날짜는 보내지 않는다
+      // 그 최신 공유 기록의 태그만 (비공개 기록의 태그는 섞지 않는다). 날짜는 보내지 않는다
       tags: normalizeTags(latest.tags ?? []),
+      // 메모는 그 최신 공유 기록이 메모 공개에 동의했고(memoShared) 검사를 통과할 때만. 아니면 null(서버 메모를 지운다).
+      // 다른 기록(더 오래된 공유 기록·비공개 기록)의 메모는 섞지 않는다
+      memo: sharedMemoOf(latest),
     },
   };
+}
+
+/**
+ * 그 전시에서 서버에 올라가는 기록 하나 (planShareSync가 값을 가져오는 기록).
+ * 공유 중이고 관람일이 전시 기간 안인 기록 중 createdAt이 가장 최근인 것(같으면 목록에서 앞의 것). 없으면 undefined.
+ */
+export function latestSharedRecord(records: readonly VisitRecord[], exhibitionId: string, today: string = todayInSeoul()): VisitRecord | undefined {
+  let latest: VisitRecord | undefined;
+  for (const r of records) {
+    if (r.exhibitionId !== exhibitionId || !r.shared) continue;
+    if (!isShareableVisitDate(r.date, r.exhibition, today)) continue;
+    if (!latest || r.createdAt > latest.createdAt) latest = r;
+  }
+  return latest;
+}
+
+/**
+ * 전시 id → 서버에 올라가는 기록 id (latestSharedRecord). 기록 목록의 '메모 공개' 버튼은 이 기록에서만 켜고 끌 수 있다.
+ * 올라가는 기록이 없는 전시(공유 기록이 모두 기간 밖)는 들어가지 않는다.
+ */
+export function sharedRecordIdByExhibition(records: readonly VisitRecord[], today: string = todayInSeoul()): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const id of sharedExhibitionIds(records)) {
+    const latest = latestSharedRecord(records, id, today);
+    if (latest) out.set(id, latest.id);
+  }
+  return out;
+}
+
+/** 기록의 공개 메모. 공유·메모 공개에 모두 동의했고 normalizeSharedMemo를 통과할 때만 값, 아니면 null */
+export function sharedMemoOf(record: VisitRecord): string | null {
+  if (record.shared !== true || record.memoShared !== true) return null;
+  return normalizeSharedMemo(record.note);
 }
 
 /** 공유 중인 기록이 있는 전시 id (처음 나온 순서, 중복 없음) */
@@ -115,6 +151,8 @@ export interface ShareQueueSnapshot {
   pendingCount: number;
   // 보내는 중이거나 보낼 차례를 기다리는 작업이 있음
   busy: boolean;
+  // 대기 작업 중 서버가 메모 검사(링크·전화번호 등)로 거부한 것이 있음. 화면이 이유를 보여 준다
+  memoRejected: boolean;
 }
 
 export interface ShareQueue {
@@ -145,6 +183,8 @@ export function createShareQueue({ run = runShareJob, onSuccess, replan }: Share
   const latest = new Map<string, ShareJob>();
   // 실패해서 다시 시도를 기다리는 작업 (키마다 하나)
   const pending = new Map<string, ShareJob>();
+  // 대기 작업 중 서버가 메모 검사로 거부한 작업의 키
+  const memoRejectedKeys = new Set<string>();
   // 전체 삭제가 서버에 반영되기 전에 맡긴 전시별 작업. 전체 삭제가 (다시 시도로) 성공하면 공유를 다시 올린다
   const sinceDeleteAll = new Map<string, ShareJob>();
   // 서버에 한 번이라도 보낸 작업
@@ -152,11 +192,12 @@ export function createShareQueue({ run = runShareJob, onSuccess, replan }: Share
   const listeners = new Set<() => void>();
   let chain: Promise<void> = Promise.resolve();
   let queued = 0;
-  let snapshot: ShareQueueSnapshot = { pendingCount: 0, busy: false };
+  let snapshot: ShareQueueSnapshot = { pendingCount: 0, busy: false, memoRejected: false };
 
   function emit() {
-    const next = { pendingCount: pending.size, busy: queued > 0 };
-    if (next.pendingCount === snapshot.pendingCount && next.busy === snapshot.busy) return;
+    for (const key of memoRejectedKeys) if (!pending.has(key)) memoRejectedKeys.delete(key);
+    const next = { pendingCount: pending.size, busy: queued > 0, memoRejected: memoRejectedKeys.size > 0 };
+    if (next.pendingCount === snapshot.pendingCount && next.busy === snapshot.busy && next.memoRejected === snapshot.memoRejected) return;
     snapshot = next;
     listeners.forEach((fn) => fn());
   }
@@ -190,6 +231,8 @@ export function createShareQueue({ run = runShareJob, onSuccess, replan }: Share
     } else if (res.reason !== 'disabled') {
       // 환경변수가 없어 서버를 쓰지 않는 경우(disabled)는 다시 시도할 것이 없다
       pending.set(key, job);
+      if (res.reason === MEMO_REJECTED) memoRejectedKeys.add(key);
+      else memoRejectedKeys.delete(key);
     }
   }
 
@@ -323,6 +366,11 @@ export function backfillShared(
     return 0;
   }
   const ids = sharedExhibitionIds(records);
-  for (const id of ids) queue.submit(planShareSync(records, id));
+  for (const id of ids) queue.submit(withoutMemo(planShareSync(records, id)));
   return ids.length;
+}
+
+/** 예전 기록 올리기용: upsert의 memo를 항상 null로 (메모를 소급해 공개하지 않는다) */
+function withoutMemo(action: ShareAction): ShareAction {
+  return action.type === 'upsert' ? { type: 'upsert', payload: { ...action.payload, memo: null } } : action;
 }

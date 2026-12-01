@@ -110,7 +110,7 @@ export default function TagInput({ value, onChange }: Props) {
       </div>
 
       {hint && <p style={NOTE} role="status">{hint}</p>}
-      <p style={NOTE}>공유에 동의하면 태그가 익명으로 공개됩니다. 메모는 공유하지 않습니다.</p>
+      <p style={NOTE}>공유에 동의하면 태그가 익명으로 공개됩니다. 메모는 따로 동의할 때만 공개됩니다.</p>
     </div>
   )
 }

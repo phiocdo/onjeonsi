@@ -23,8 +23,8 @@
 | `constants.ts` | 기본값(`DEFAULT_VISIT_MINUTES = 60`)입니다. |
 | `stats.ts` | 리뷰 집계(평균 별점, 관람 시간 중앙값)입니다. 판정과 별개입니다. |
 | `distance.ts` | 두 좌표 사이 거리, 거리순 정렬입니다. |
-| `sort.ts` | 판정 결과로 전시 목록을 정렬합니다. (PR #25 대기: 병합 후 사용 가능) |
-| `slots.ts` | 30분 간격 입장 후보 시각을 찾습니다. (PR #25 대기: 병합 후 사용 가능) |
+| `sort.ts` | 판정 결과로 전시 목록을 정렬합니다. |
+| `slots.ts` | 30분 간격 입장 후보 시각을 찾습니다. |
 
 `index.ts`가 없습니다. import는 파일별로 씁니다.
 
@@ -102,7 +102,7 @@ import exhibitions from '../data/exhibitions/auto.json';
 import holidays from '../data/holidays/holidays.json';
 import { judge } from './engine/judge';
 import { calculateDistance } from './engine/distance';
-import { rankExhibitions } from './engine/sort'; // PR #25 병합 후
+import { rankExhibitions } from './engine/sort';
 
 const me = { lat: 37.5759, lng: 126.9768 };
 const RADIUS_M = 1000;
@@ -126,8 +126,9 @@ const judged = nearby.map(({ ex, distance }) => {
 
 // 3) 판정 → 여유 시간 → 거리 → id 순으로 정렬
 const list = rankExhibitions(judged);
-// 결과: 지금 데이터는 auto.json의 venueId가 모두 빈 문자열이라
-// 시설을 찾지 못해 모두 unknown이 된다
+// 참고: auto.json의 venueId는 비어 있어 이 예시처럼 venueId로만 찾으면 모두 unknown이 된다.
+// 실제 화면은 src/lib/catalog.ts가 matchVenue(장소 이름·별칭·좌표, venue-links.json)로 시설을 연결한 뒤
+// resolveSchedule → judgeResolved로 판정한다(아래 "실제 데이터 상태").
 ```
 
 `calculateDistance` 결과 예시 (위 `me`에서 예시 시설까지):
@@ -139,11 +140,15 @@ calculateDistance({ lat: 37.5759, lng: 126.9768 }, { lat: 37.5796, lng: 126.9770
 
 판정 없이 거리순만 필요하면 `sortByDistance`를 씁니다. 판정과 여유 시간까지 보고 정렬하려면 `rankExhibitions`를 씁니다.
 
-### 언제 갈까 후보
+### 추천 입장 시각 (내 주변의 여러 시간대 판정)
+
+내 주변 화면은 시간대를 여러 개 받아 `src/lib/catalog.ts`의 `judgeEntryRanges`(목록 전체는 `judgeCatalogRanges`)로 판정합니다.
+하나라도 가능이면 가능이고, 가능한 시간대마다 `findStartCandidates`로 30분 간격 입장 후보를 구해 날짜·시각이 이른 순으로 최대 3개를 추천 입장 시각으로 보여 줍니다.
+아래는 엔진 함수 `findStartCandidates`만 직접 부르는 예시입니다.
 
 ```ts
 import { judge } from './engine/judge';
-import { findStartCandidates } from './engine/slots'; // PR #25 병합 후
+import { findStartCandidates } from './engine/slots';
 
 const candidates = findStartCandidates(
   { venue, exhibition, date: '2026-11-21', holidays },
@@ -161,9 +166,10 @@ const candidates = findStartCandidates(
 
 ### 실제 데이터 상태
 
-시설 JSON은 `data/venues/`에 있습니다(6개).
-하지만 전시(`auto.json`)의 `venueId`가 모두 빈 문자열이라 전시와 시설이 아직 연결되지 않습니다.
-그래서 실제 데이터로는 아직 판정할 수 없습니다. 전시와 시설을 `venueId`로 연결한 뒤에 동작합니다.
+시설 JSON은 `data/venues/`에 있습니다(10개).
+전시(`auto.json`)에는 `venueId`가 비어 있고, 화면 진입점 `src/lib/catalog.ts`가 `matchVenue`(장소 이름·별칭·좌표, `data/venue-links.json`)로 시설을 찾아 연결합니다.
+그 뒤 `resolveSchedule`(화면은 `useExhibitionHours: true`) → `judgeResolved`로 판정합니다. 시설을 찾지 못한 전시는 전시 운영시간 문구만으로 판정하거나(`basis: 'exhibition'`), 그것도 없으면 확인 필요(`MISSING_VENUE`)입니다.
+위 예시처럼 `judge`를 직접 부르는 코드는 엔진 사용법 설명용입니다.
 
 ## 4. 함수별 사용법
 
@@ -349,7 +355,7 @@ export function sortByDistance<T>(
   - `getCoord`가 `null`/`undefined`를 돌려준 항목은 맨 뒤로 갑니다.
   - 거리가 같으면 원래 순서를 지킵니다.
 
-### rankExhibitions (`sort.ts`) (PR #25 대기: 병합 후 사용 가능)
+### rankExhibitions (`sort.ts`)
 
 ```ts
 type Rankable = { judge: JudgeResult; distance?: number; id: string };
@@ -364,7 +370,7 @@ export function rankExhibitions<T extends Rankable>(items: T[]): T[];
   4. `id` 문자열 순.
 - 여유 시간 0은 정상 값입니다. 값 없음과 다르게 취급합니다.
 
-### findStartCandidates (`slots.ts`) (PR #25 대기: 병합 후 사용 가능)
+### findStartCandidates (`slots.ts`)
 
 ```ts
 export function findStartCandidates(
@@ -480,9 +486,10 @@ export function findStartCandidates(
 
 ## 6. 데이터 규칙
 
-- 판정은 시설 JSON(`Venue`)만 근거로 합니다.
-  - 전시의 `operatingHours`는 PR #22(미병합)에서 제안된 표시용 필드입니다. 판정에는 쓰지 않습니다.
-  - 전시의 `hoursText`도 판정에 쓰지 않습니다.
+- `judge`는 넘겨받은 시설(`Venue`/`ResolvedVenue`)만 근거로 판정합니다.
+  - 전시의 `operatingHours`(수집 때 `parseHours`로 해석한 값)는 `resolveSchedule`의 `useExhibitionHours`가 켜져 있을 때만 판정에 씁니다(믿을 수 있는 요일만, 4장 참고).
+    엔진 기본값은 꺼짐이고, 화면은 `src/lib/catalog.ts`의 `SHOW_EXHIBITION_HOURS = true`로 켜서 씁니다.
+  - 전시의 `hoursText`(원문)는 플래그 on에서 휴관 말(`closureNotes`)과 공휴일 언급을 다시 읽을 때만 씁니다(4장 `judgeResolved` 참고).
 - 시각은 `HH:MM` 두 자리입니다. `9:00`, `24:00`은 형식 오류로 `unknown`이 됩니다.
 - 날짜는 0을 채운 `YYYY-MM-DD` 문자열입니다.
   - 문자열 그대로 비교합니다.
@@ -528,8 +535,8 @@ export function findStartCandidates(
 - 시설 운영시간은 계절 구분이 없다. 하절기에는 가능을 불가로 판정할 수 있다(안전한 방향).
   예: 서울시립미술관 토·일·공휴일은 동절기 값(18:00)을 넣으므로 하절기(3~10월) 18:00~19:00은 불가로 나옵니다.
 - 공휴일 운영시간은 기존 요일 하나를 가리키는 방식(`holidayAs`)만 됩니다. 어느 요일과도 다른 공휴일 시간은 표현하지 못합니다.
-- `resolveSchedule`의 `useExhibitionHours`가 꺼져 있으면(기본값) 전시 운영 시간을 판정에 쓰지 않습니다.
-  켜면 믿을 수 있는 요일만 씁니다(4장 참고). 해석기가 '모름'과 '휴관'을 구분하게 되면 켤 예정입니다.
+- `resolveSchedule`의 `useExhibitionHours`는 엔진 기본값이 꺼짐이며, 꺼져 있으면 전시 운영 시간을 판정에 쓰지 않습니다.
+  켜면 믿을 수 있는 요일만 씁니다(4장 참고). 화면은 `src/lib/catalog.ts`의 `SHOW_EXHIBITION_HOURS = true`로 켜서 씁니다.
   - 날짜별 일정(`scheduleForDate`)도 플래그가 켜져 있을 때만 적용됩니다.
   - `periods`의 요일이 `isOpen: false`인 것은 "N일부터 휴관"인지 원래 미기재인지 구분할 수 없어 "모름"으로 둡니다.
 - 입장 마감이 없으면 폐관 시각을 입장 마감으로 봅니다. 실제 입장 마감이 폐관 30분 전인 곳은 폐관 직전 도착이 "가능"으로 나올 수 있습니다.
@@ -546,18 +553,20 @@ export function findStartCandidates(
 
 ## 9. 화면에서 쓸 때
 
-지금 화면은 엔진을 쓰지 않습니다. 아래가 교체 대상입니다.
+화면은 데이터를 직접 읽지 않고 `src/lib/catalog.ts`를 거쳐 엔진을 씁니다.
 
-- `src/pages/NearbyExhibitions.tsx`
-  - 판정: 목 데이터(`mockItems`)의 `judgeResult`를 돌려 씁니다 → `judge`로 교체.
-  - 거리: 자체 함수 `distanceMeters`를 씁니다 → `calculateDistance`로 교체.
-  - 정렬: → `rankExhibitions`로 교체(PR #25 병합 후).
-- `src/pages/When.tsx`
-  - `src/mock/exhibits`의 목 데이터를 씁니다 → `judge`, `findStartCandidates`로 교체(PR #25 병합 후).
+| 쓰는 곳 | 엔진 함수 |
+| --- | --- |
+| `src/lib/catalog.ts` (`getCatalog`, `judgeEntry`, `judgeCatalogRanges` 등) | `matchVenue`, `resolveSchedule`, `judgeResolved`, `findStartCandidates`(추천 입장 시각) |
+| `src/pages/NearbyExhibitions.tsx` (내 주변) | `calculateDistance`, `rankExhibitions` |
+| `src/lib/listItems.ts` (한눈에 목록) | `calculateDistance`, `rankExhibitions` |
+
+예전 목 데이터(`src/mock/`)와 '언제 갈까' 화면(`src/pages/When.tsx`)은 삭제되었습니다. 여러 시간대 판정은 내 주변 화면으로 합쳐졌습니다.
 
 ## 판정 시나리오
 
-기능명세서 F-05 인수 기준을 `scenarios.test.ts`로 고정했습니다. 실제 `data/`를 읽지 않고 테스트 안의 고정 데이터를 씁니다.
+기능명세서 F-05 인수 기준을 `scenarios.test.ts`로 고정했습니다(시나리오 S01~S69). 실제 `data/`를 읽지 않고 테스트 안의 고정 데이터를 씁니다.
+아래 표는 S01~S42입니다. S43~S69(읽지 못한 회차 문구, 원문이 명시한 휴관 요일, 날짜를 정하지 못한 휴관, 휴관 날짜의 해, 조건부 공휴일 휴관)는 `scenarios.test.ts`의 테스트 이름을 봅니다.
 
 - 기준 시설: 화~일 10:00~18:00, 월 휴관(`ifHoliday: 'nextDay'`, `hours.mon`도 있음), `lastEntry` 17:00, `closed.dates` `['01-01', '2026-12-01']`, `visitMinutes` 60
 - 전시 기간: 2026-11-01 ~ 2027-01-31

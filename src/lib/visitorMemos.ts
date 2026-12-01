@@ -4,7 +4,7 @@
  * - kind 'example': 시연용 예시 기록(data/reviews/seed.json)의 memo
  * - kind 'shared': 관람객이 익명 공개에 동의한 메모(서버 get_exhibition_memos, sharedRatings.ts fetchExhibitionMemos).
  *   작성자·날짜는 받지도 보여 주지도 않는다.
- * 고르는 규칙은 pickVisitorMemos: 공개 메모가 있으면 그것만, 없으면 예시 기록(level 'seed')일 때만 예시 메모.
+ * 고르는 규칙은 pickVisitorMemos: 공개 메모 구역(있을 때) → 예시 메모 구역(예시 기록 level 'seed'일 때). 두 구역은 섞지 않는다.
  */
 import seedJson from '../../data/reviews/seed.json';
 import type { RatingLevel, SeedReviewInput } from './ratings';
@@ -57,21 +57,25 @@ export function toSharedMemos(rows: readonly ExhibitionMemo[]): VisitorMemo[] {
   return rows.map((r) => ({ text: r.memo, rating: r.stars, kind: 'shared' }));
 }
 
-export type VisitorMemoSelection = { kind: 'shared' | 'example'; memos: readonly VisitorMemo[] } | null;
+/** 메모 구역 하나. 한 구역에는 한 종류(kind)의 메모만 들어간다 */
+export type VisitorMemoSection = { kind: VisitorMemoKind; memos: readonly VisitorMemo[] };
 
 /**
- * 상세 창에 보여 줄 메모를 고른다.
- * - 공개 메모(shared)가 1개 이상이면 공개 메모만 (예시 메모는 숨긴다)
- * - 공개 메모가 0개이거나 아직 받는 중(undefined)이면, 별점 요약이 예시 기록(level 'seed')일 때만 예시 메모
- * - 그 밖에는 null (구역을 그리지 않는다)
+ * 상세 창에 보여 줄 메모 구역들을 고른다. 순서는 항상 관람객 메모(shared) → 예시(example).
+ * - 구역 'shared': 공개 메모가 1개 이상일 때만 (받는 중(undefined)이면 없음)
+ * - 구역 'example': 별점 요약이 예시 기록(level 'seed')이고 그 전시 자신의 예시 메모가 1개 이상일 때.
+ *   공개 메모가 있어도 숨기지 않는다
+ * - 둘 다 없으면 빈 배열 (아무것도 그리지 않는다)
  */
 export function pickVisitorMemos(
   exhibitionId: string,
   level: RatingLevel | undefined,
   shared: readonly ExhibitionMemo[] | undefined,
   source: ReadonlyMap<string, readonly VisitorMemo[]> = SEED_MEMOS,
-): VisitorMemoSelection {
-  if (shared && shared.length > 0) return { kind: 'shared', memos: toSharedMemos(shared) };
+): VisitorMemoSection[] {
+  const sections: VisitorMemoSection[] = [];
+  if (shared && shared.length > 0) sections.push({ kind: 'shared', memos: toSharedMemos(shared) });
   const examples = level === 'seed' ? memosFor(exhibitionId, source) : NONE;
-  return examples.length ? { kind: 'example', memos: examples } : null;
+  if (examples.length > 0) sections.push({ kind: 'example', memos: examples });
+  return sections;
 }

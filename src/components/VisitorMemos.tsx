@@ -1,12 +1,13 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { RatingLevel } from '../lib/ratings'
 import { fetchExhibitionMemos, getCachedExhibitionMemos, type ExhibitionMemo } from '../lib/sharedRatings'
-import { pickVisitorMemos, type VisitorMemo } from '../lib/visitorMemos'
+import { pickVisitorMemos, type VisitorMemo, type VisitorMemoSection } from '../lib/visitorMemos'
 import './VisitorMemos.css'
 
-// 상세 창 맨 아래(비슷한 전시 위)의 메모 구역. 고르는 규칙은 pickVisitorMemos(visitorMemos.ts).
-// - 관람객이 익명 공개에 동의한 메모(서버)가 1개 이상이면 '관람객 메모'로 그것만 보여 주고 예시 메모는 숨긴다.
-// - 없으면(또는 받는 중이면) 지금처럼 별점 요약이 예시 기록(level 'seed')일 때만 '관람 메모 [예시]'.
+// 상세 창 맨 아래(비슷한 전시 위)의 메모 구역들. 고르는 규칙은 pickVisitorMemos(visitorMemos.ts).
+// - 구역 1 '관람객 메모': 관람객이 익명 공개에 동의한 메모(서버)가 1개 이상일 때만.
+// - 구역 2 '관람 메모 [예시]': 별점 요약이 예시 기록(level 'seed')이고 그 전시의 예시 메모가 있을 때. 공개 메모가 있어도 숨기지 않는다.
+// - 순서는 항상 관람객 메모 → 예시이며 두 구역의 메모는 섞지 않는다. 받는 중에는 예시 구역만 조건대로.
 // - 이름·닉네임·날짜·user id·프로필·아바타·좋아요 같은 요소는 넣지 않는다(서버도 메모와 별점만 준다).
 
 const FIRST = 3
@@ -18,8 +19,6 @@ type Props = {
 }
 
 export default function VisitorMemos({ exhibitionId, level }: Props) {
-  const [open, setOpen] = useState(false)
-  const listId = useId()
   // 받은 공개 메모. 받아 둔 것이 있으면 첫 그리기부터 쓴다(깜빡임 줄이기). 받는 중에는 undefined → 예시 조건 그대로
   const [loaded, setLoaded] = useState<{ id: string; memos: readonly ExhibitionMemo[] } | undefined>(() => {
     const hit = getCachedExhibitionMemos(exhibitionId)
@@ -37,10 +36,24 @@ export default function VisitorMemos({ exhibitionId, level }: Props) {
   }, [exhibitionId])
 
   const shared = loaded && loaded.id === exhibitionId ? loaded.memos : undefined
-  const selection = pickVisitorMemos(exhibitionId, level, shared)
-  if (!selection) return null
+  const sections = pickVisitorMemos(exhibitionId, level, shared)
+  if (sections.length === 0) return null
 
-  const { kind, memos } = selection
+  // 구역마다 펼침 상태를 따로 갖는다. key에 전시 id를 넣어 다른 전시로 넘어가면 두 구역 모두 접힌 상태로 돌아간다
+  return (
+    <>
+      {sections.map((section) => (
+        <MemoSection key={`${exhibitionId}:${section.kind}`} section={section} />
+      ))}
+    </>
+  )
+}
+
+// 메모 구역 하나 (관람객 메모 또는 예시). 처음 3개 + 더 보기
+function MemoSection({ section }: { section: VisitorMemoSection }) {
+  const [open, setOpen] = useState(false)
+  const listId = useId()
+  const { kind, memos } = section
   const shown = open ? memos : memos.slice(0, FIRST)
   const rest = memos.length - FIRST
 

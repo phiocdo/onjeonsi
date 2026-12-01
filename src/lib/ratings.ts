@@ -80,9 +80,11 @@ export interface SeedReviewInput {
   visitMinutes: number;
   // 시연용 예시 태그 (화면 키워드 칩 표시에만 쓴다. 별점 집계·추천에는 넣지 않는다)
   tags?: string[];
+  // 시연용 예시 관람 메모 (상세 창 '관람 메모' 예시 표시에만 쓴다. 별점 집계·추천에는 넣지 않는다)
+  memo?: string;
 }
 
-/** 시드 형식 → 기록 형식 (tags는 옮기지 않는다) */
+/** 시드 형식 → 기록 형식 (tags·memo는 옮기지 않는다) */
 export function fromSeedReview(r: SeedReviewInput): RatingRecord {
   return {
     exhibitionId: r.exhibitionId,

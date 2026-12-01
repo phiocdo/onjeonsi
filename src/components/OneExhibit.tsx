@@ -11,6 +11,7 @@ import type { JudgeResult, Venue, Weekday } from '../types'
 import ExhibitKeywords from './ExhibitKeywords'
 import SaveButton from './SaveButton'
 import VisitorPattern from './VisitorPattern'
+import VisitorMemos from './VisitorMemos'
 import './OneExhibit.css'
 
 export type Status = '가능' | '불가' | '확인 필요'
@@ -264,6 +265,7 @@ export function WINDOW() {
               </div>
             </div>
           )}
+          {detail && found && <VisitorMemos key={pick.id} exhibitionId={found.exhibition.id} level={rating?.level} />}
 
           {detail && similar.length > 0 && (
             <section className="info-block one-similar" aria-label="비슷한 전시">

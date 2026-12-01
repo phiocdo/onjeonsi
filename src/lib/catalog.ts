@@ -122,7 +122,8 @@ export function judgeCatalog(
 /**
  * 카탈로그 항목 하나를 여러 시간대로 판정한다. 시간대는 하나 이상이어야 한다.
  * - 하나라도 가능이면 가능, 가능이 없고 확인 필요가 있으면 확인 필요, 나머지는 불가다.
- * - 같은 판정이면 입력 순서상 첫 시간대의 판정과 조건을 쓴다.
+ * - 가능한 시간대가 여러 개면 날짜·시작 시각이 가장 이른 시간대의 판정과 조건을 쓴다.
+ * - 가능이 없으면 같은 판정 중 입력 순서상 첫 시간대의 판정과 조건을 쓴다.
  * - 추천은 가능한 시간대에서만 구하고, 날짜·시각이 같은 후보는 한 번만 센다.
  */
 export function judgeEntryRanges(
@@ -133,7 +134,12 @@ export function judgeEntryRanges(
   if (queries.length === 0) throw new Error('시간대가 하나 이상 필요합니다.');
 
   const judged = queries.map((query) => ({ query, result: judgeEntry(entry, query, holidays) }));
-  const best = judged.find(({ result }) => result.result === 'possible')
+  const best = judged
+    .filter(({ result }) => result.result === 'possible')
+    .sort((a, b) =>
+      a.query.date.localeCompare(b.query.date)
+      || a.query.stayStart.localeCompare(b.query.stayStart),
+    )[0]
     ?? judged.find(({ result }) => result.result === 'unknown')
     ?? judged[0];
   const candidates = new Map<string, RecommendedEntry>();

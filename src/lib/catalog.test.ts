@@ -202,10 +202,19 @@ describe('judgeEntryRanges', () => {
     expect(r.recommended).toEqual([]);
   });
 
-  it('같은 판정이면 입력 순서상 첫 시간대의 조건을 쓴다', () => {
+  it('가능한 시간대 중 날짜가 가장 이른 시간대의 조건을 쓴다', () => {
     const r = judgeEntryRanges(entries[0], [sun, sat], []);
-    expect(r.query).toBe(sun);
-    expect(r.result).toEqual(judgeEntry(entries[0], sun, []));
+    expect(r.query).toBe(sat);
+    expect(r.result).toEqual(judgeEntry(entries[0], sat, []));
+  });
+
+  it('같은 날짜의 가능한 시간대 중 시작 시각이 가장 이른 시간대의 조건을 쓴다', () => {
+    const early = { ...sat, stayStart: '10:00', stayEnd: '11:00' };
+    const r = judgeEntryRanges(entries[0], [sat, early], []);
+    expect(r.result.result).toBe('possible');
+    expect(r.query).toBe(early);
+    expect(r.result).toEqual(judgeEntry(entries[0], early, []));
+    expect(r.recommended[0]).toEqual({ date: early.date, time: '10:00' });
   });
 
   it('날짜가 다르면 같은 입장 시각도 남기고 날짜·시각 순으로 정렬한다', () => {

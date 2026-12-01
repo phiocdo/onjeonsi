@@ -178,9 +178,11 @@ function TIME({ name, value, hours, minutes, set }: { name: '시작' | '종료';
 
 // 전시 카드 및 관람 오버레이
 function CARD({ ex, done }: { ex: Item; done: boolean }) {
+  const first = ex.recommended[0]
+  const recommend = first ? `추천 입장 시각 ${first.date.slice(5).replace('-', '/')} ${first.time}` : ''
   return (
     <div className={done ? 'card-slot conquered-card' : 'card-slot'}>
-      <OneExhibit id={ex.id} judge={ex.judge} cond={ex.query} title={ex.title} venue={ex.placeName} status={STATUS[ex.judge.result]} poster={ex.poster} lines={[ex.distance == null ? '위치 정보 없음' : `${ex.distance}m`, `${ex.query.date.slice(5).replace('-', '/')} · ${LINE(ex.judge, ex.query.stayStart)}`]} />
+      <OneExhibit id={ex.id} judge={ex.judge} cond={ex.query} title={ex.title} venue={ex.placeName} status={STATUS[ex.judge.result]} poster={ex.poster} lines={[ex.distance == null ? '위치 정보 없음' : `${ex.distance}m`, `${ex.query.date.slice(5).replace('-', '/')} ${ex.query.stayStart}–${ex.query.stayEnd} · ${LINE(ex.judge, ex.query.stayStart)}`, recommend]} />
       {done && (
         <div className="conquered-veil" aria-label="정복 완료">
           <span className="conquered-stamp">관람</span>
@@ -282,7 +284,7 @@ function MAIN() {
   const [ranges, setRanges] = useState<Range[]>([{ id: 0, ...init }])
   const nextRangeId = useRef(1)
 
-  const yearOpts = useMemo(() => [init.y - 1, init.y, init.y + 1].map((y) => ({ value: y, label: String(y) })), [init.y])
+  const yearOpts = useMemo(() => [...new Set([init.y - 1, init.y, init.y + 1, ...ranges.map((r) => r.y)])].sort((a, b) => a - b).map((y) => ({ value: y, label: String(y) })), [init.y, ranges])
   const monthOpts = useMemo(() => MONTHS.map((m) => ({ value: m, label: String(m) })), [])
   const hourOpts = useMemo(() => HOURS.map((h) => ({ value: h, label: String(h) })), [])
   const minOpts = useMemo(() => MINUTES.map((m) => ({ value: m, label: PAD(m) })), [])
@@ -290,7 +292,25 @@ function MAIN() {
   // 시간대 추가
   function ADD() {
     const id = nextRangeId.current++
-    setRanges((prev) => [...prev, { id, y: prev[prev.length - 1].y, m: prev[prev.length - 1].m, d: prev[prev.length - 1].d, start: SPLIT(600), end: SPLIT(720) }])
+    const now = new Date()
+    const today = todayInSeoul(now)
+    const [h, min, sec] = now.toLocaleTimeString('en-GB', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', second: '2-digit' }).split(':').map(Number)
+    const current = Math.ceil((h * 60 + min + (sec || now.getMilliseconds() ? 1 : 0)) / 10) * 10
+    setRanges((prev) => {
+      const last = prev[prev.length - 1]
+      const date = `${last.y}-${PAD(last.m)}-${PAD(last.d)}`
+      const end = (last.end.h12 % 12 + (last.end.ap === 'PM' ? 12 : 0)) * 60 + last.end.min
+      let next = date < today ? today : date
+      let start = date < today ? current : date === today ? Math.max(current, end) : end
+      if (start + 120 > 23 * 60 + 50) {
+        const day = new Date(`${next}T00:00:00Z`)
+        day.setUTCDate(day.getUTCDate() + 1)
+        next = day.toISOString().slice(0, 10)
+        start = 600
+      }
+      const [y, m, d] = next.split('-').map(Number)
+      return [...prev, { id, y, m, d, start: SPLIT(start), end: SPLIT(start + 120) }]
+    })
   }
 
   // 시간대 삭제

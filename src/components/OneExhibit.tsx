@@ -1,3 +1,4 @@
+import { useNavigate } from 'react-router-dom'
 import { useEffect, useMemo, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { displayLocation, displayVenueName, getCatalog, getHolidays, judgeEntry, todayInSeoul, type CatalogEntry, type CatalogQuery } from '../lib/catalog'
 import { detailQuery, entryLastEntryLabel, reasonLines, similarWithJudge, type DetailCondition } from '../lib/detailDisplay'
@@ -145,6 +146,7 @@ function SIMILAR(id: string | undefined, query: CatalogQuery | null): Similar[] 
 
 // 전시 상세 창
 export function WINDOW() {
+  const navigate = useNavigate()
   const [pick, setPick] = useState<Pick | null>(CURRENT)
   const stats = useSyncExternalStore(subscribeStats, getCachedStats)
   const basis = useMemo(() => {
@@ -170,6 +172,13 @@ export function WINDOW() {
     return () => { document.body.style.overflow = prev; window.removeEventListener('keydown', key) }
   }, [pick])
 
+  // 아카이브 기록 화면 이동
+  function RECORD() {
+    if (!pick) return
+    navigate(`/archive?${new URLSearchParams({ exhibit: pick.id })}`)
+    CLOSE()
+  }
+
   if (!pick || !basis) return null
   const { query, today } = basis
   const detail = found ? DETAIL(found, pick.judge, query, today) : null
@@ -180,8 +189,9 @@ export function WINDOW() {
       <div key={pick.id} className="one-window" onClick={(e) => e.stopPropagation()}>
         <div className="one-bar" style={BAR}>
           {HISTORY.length > 0 && <button type="button" className="one-close" aria-label="이전 전시" onClick={BACK}>←</button>}
-          <span className="one-bar-title">{detail ? detail.title : '전시 상세'}</span>
+          <span className="one-bar-title" style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{detail ? detail.title : '전시 상세'}</span>
           {found && <SaveButton entry={found} className="push" />}
+          {found && <button type="button" className="save-button" style={{ flexShrink: 0 }} aria-label="관람 기록 남기기" title="관람 기록 남기기" onClick={RECORD}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 20H4V4h16v8M8 8h8M8 12h4M15 19l5-5 2 2-5 5-3 1z" /></svg></button>}
           <button type="button" className="one-close" aria-label="닫기" onClick={CLOSE}>✕</button>
         </div>
 

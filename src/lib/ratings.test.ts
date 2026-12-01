@@ -123,6 +123,28 @@ describe('변환 함수', () => {
     ).toEqual({ exhibitionId: 'e1', venueId: 'venue-a', rating: 4, visitMinutes: 70 });
   });
 
+  it('fromSeedReview는 예시 태그(tags)를 옮기지 않고, 별점 집계도 태그 유무와 같다', () => {
+    const base = [
+      { exhibitionId: 'e1', venueId: 'venue-a', rating: 5, visitMinutes: 60 },
+      { exhibitionId: 'e1', venueId: 'venue-a', rating: 4, visitMinutes: 90 },
+      { exhibitionId: 'e1', venueId: 'venue-a', rating: 3, visitMinutes: 30 },
+    ];
+    const tagged = base.map((r) => ({ ...r, tags: ['공예', '조용함'] }));
+    expect(fromSeedReview(tagged[0])).toEqual(base[0]);
+    expect(fromSeedReview(tagged[0])).not.toHaveProperty('tags');
+    const a = getRatingSummary('e1', 'venue-a', { seed: base.map(fromSeedReview) });
+    const b = getRatingSummary('e1', 'venue-a', { seed: tagged.map(fromSeedReview) });
+    expect(b).toEqual(a);
+    expect(b).toEqual({ level: 'seed', count: 3, averageRating: 4, medianMinutes: 60, label: '예시 기록' });
+  });
+
+  it("시설 없는 seed(venueId '')는 전시 단위로만 쓰이고 시설 fallback에 잡히지 않는다", () => {
+    const seed = [5, 4, 3].map((rating) => fromSeedReview({ exhibitionId: 'e1', venueId: '', rating, visitMinutes: 40 }));
+    expect(getRatingSummary('e1', null, { seed }).level).toBe('seed');
+    expect(getRatingSummary('e2', null, { seed }).level).toBe('none');
+    expect(getRatingSummary('e2', '', { seed }).level).toBe('none');
+  });
+
   it('fromVisitRecord는 전시 정보 사본의 venueId를 가져온다', () => {
     const exhibition = { title: '전시', venueName: '시설', venueId: 'venue-sema', field: '전시/미술', imageUrl: null, start: null, end: null };
     expect(fromVisitRecord({ exhibitionId: 'auto-seoul-1', exhibition, rating: 5, visitMinutes: 80 })).toEqual({

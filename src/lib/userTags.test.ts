@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_TAGS, SUGGESTED_TAGS, normalizeTag, normalizeTags, pickKeywords } from './userTags';
+import { MAX_KEYWORDS, MAX_TAGS, SUGGESTED_TAGS, normalizeTag, normalizeTags, pickKeywords } from './userTags';
 
 describe('normalizeTag', () => {
   it("맨 앞 '#'을 뗀다", () => {
@@ -121,5 +121,40 @@ describe('pickKeywords', () => {
     ];
     expect(pickKeywords(user, ['공예'], 1)).toEqual([{ kind: 'user', tag: 'b', users: 9 }]);
     expect(user[0].tag).toBe('a');
+  });
+});
+
+describe('pickKeywords 예시 태그 (시연용 seed)', () => {
+  const examples = [
+    { tag: '조용함', count: 2 },
+    { tag: '공예', count: 5 },
+  ];
+
+  it('서버 사용자 태그가 하나라도 있으면 예시 태그를 넣지 않는다', () => {
+    expect(pickKeywords([{ tag: '데이트', users: 2 }], ['현대미술'], undefined, examples)).toEqual([
+      { kind: 'user', tag: '데이트', users: 2 },
+      { kind: 'topic', tag: '현대미술' },
+    ]);
+  });
+
+  it('서버 태그가 없으면 예시(건수 많은 순) → 주제 순서, 같은 글자는 한 번만', () => {
+    expect(pickKeywords(undefined, ['공예', '현대미술'], undefined, examples)).toEqual([
+      { kind: 'example', tag: '공예', count: 5 },
+      { kind: 'example', tag: '조용함', count: 2 },
+      { kind: 'topic', tag: '현대미술' },
+    ]);
+    expect(pickKeywords([], ['공예'], undefined, examples)[0]).toEqual({ kind: 'example', tag: '공예', count: 5 });
+  });
+
+  it('예시·주제를 합쳐 최대 MAX_KEYWORDS(4)개', () => {
+    const many = ['a', 'b', 'c', 'd', 'e'].map((tag, i) => ({ tag, count: 10 - i }));
+    const picked = pickKeywords(undefined, ['공예'], undefined, many);
+    expect(picked).toHaveLength(MAX_KEYWORDS);
+    expect(picked.every((k) => k.kind === 'example')).toBe(true);
+    expect(pickKeywords(undefined, ['x', 'y', 'z'], undefined, examples)).toHaveLength(MAX_KEYWORDS);
+  });
+
+  it('예시 태그를 주지 않으면 기존과 같다', () => {
+    expect(pickKeywords(undefined, ['공예'])).toEqual([{ kind: 'topic', tag: '공예' }]);
   });
 });

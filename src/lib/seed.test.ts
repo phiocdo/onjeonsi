@@ -54,10 +54,17 @@ describe('data/reviews/seed.json (시연용 예시 기록)', () => {
     }
   });
 
-  it('메모·관람일 등 다른 필드는 없다', () => {
+  it('관람일 등 다른 필드는 없다 (memo는 선택, 있으면 빈 문자열이 아님)', () => {
     for (const s of seed) {
-      expect(Object.keys(s).sort()).toEqual(['exhibitionId', 'rating', 'tags', 'venueId', 'visitMinutes']);
+      const keys = Object.keys(s).filter((k) => k !== 'memo').sort();
+      expect(keys).toEqual(['exhibitionId', 'rating', 'tags', 'venueId', 'visitMinutes']);
+      const memo = (s as { memo?: unknown }).memo;
+      if (memo !== undefined) expect(typeof memo === 'string' && memo.trim().length > 0).toBe(true);
     }
+  });
+
+  it('SEED_RECORDS에는 memo가 들어가지 않는다', () => {
+    for (const rec of SEED_RECORDS) expect(rec).not.toHaveProperty('memo');
   });
 
   it('SEED_RECORDS에는 tags가 들어가지 않는다', () => {

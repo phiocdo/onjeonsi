@@ -9,6 +9,7 @@
  * - 읽을 때 카탈로그에 전시가 있으면 전시 정보 사본을 최신으로 고친다. 그래서 화면과 내보내기가 같다.
  * - 사용자 태그(tags)는 선택 필드다. 태그가 있을 때만 필드를 두므로 ARCHIVE_VERSION은 2 그대로다
  *   (태그를 모르는 예전 화면도 v2로 읽고, 태그만 무시한다).
+ * - 메모 공개 동의(memoShared)도 선택 필드다. 없으면 false로 읽으므로 ARCHIVE_VERSION은 2 그대로다.
  */
 import { isValidReview } from '../engine/stats';
 import {
@@ -79,6 +80,8 @@ export interface NewRecordInput {
   visitMinutes: number;
   note: string;
   shared: boolean;
+  // 메모 익명 공개 동의. shared가 꺼져 있거나 메모가 비었으면 false로 넣는다
+  memoShared?: boolean;
   // 사용자 태그. normalizeTags로 정리해 넣는다(잘못된 태그는 버리고 기록은 만든다)
   tags?: readonly string[];
 }
@@ -103,6 +106,7 @@ export function createRecord(input: NewRecordInput, now: Date = new Date(), id: 
     visitMinutes: Math.round(input.visitMinutes),
     note: input.note.trim(),
     shared: input.shared,
+    memoShared: input.shared && input.memoShared === true && input.note.trim() !== '',
     createdAt: now.toISOString(),
     ...tagsField(input.tags),
   };
@@ -202,6 +206,8 @@ export function normalizeRecord(raw: unknown, lookup: CatalogLookup): VisitRecor
     visitMinutes: Math.round(minutesRaw),
     note: typeof raw.note === 'string' ? raw.note : '',
     shared: raw.shared === true,
+    // 필드가 없던 예전 기록은 false. 공유(shared)가 꺼진 기록의 메모 공개도 false로 읽는다
+    memoShared: raw.shared === true && raw.memoShared === true,
     createdAt: toIso(raw.createdAt) ?? fallbackCreatedAt(id, date),
     // 태그는 다시 정리한다. 잘못된 태그만 버리고 기록은 살린다(태그는 선택 필드라 기록 전체를 버릴 이유가 없다)
     ...tagsField(raw.tags),
@@ -422,6 +428,7 @@ export type ImportParseResult = { ok: true; value: ImportedArchive } | { ok: fal
  * - 익명 공유(shared)는 모두 끈다. 다른 기기에서 가져오면 새 익명 id로 올라가 같은 사람의 별점이 서버에
  *   두 번 집계될 수 있고, 파일을 가져오는 것만으로 서버에 올라가는 것도 사용자가 예상하기 어렵다.
  *   공유하려면 기록마다 다시 켠다
+ * - 메모 공개(memoShared)도 모두 끈다. 내보낸 파일에 true로 남아 있어도 가져오는 것만으로 메모가 공개되지 않게 한다
  * - exportedAt은 보지 않는다(사람이 고친 파일이어도 기록만 맞으면 받는다)
  */
 export function parseImport(text: string, lookup: CatalogLookup, today: string = todayInSeoul()): ImportParseResult {
@@ -434,7 +441,7 @@ export function parseImport(text: string, lookup: CatalogLookup, today: string =
 
   const records = normalizeRecords(parsed.records, lookup)
     .filter((r) => r.date <= today)
-    .map((r) => ({ ...r, shared: false }));
+    .map((r) => ({ ...r, shared: false, memoShared: false }));
   const tags = new Set<string>(TAGS);
   return {
     ok: true,

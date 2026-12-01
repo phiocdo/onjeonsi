@@ -35,10 +35,13 @@ export interface VisitRecord {
   rating: number;
   // 실제 관람 시간(분), 10~480 정수
   visitMinutes: number;
-  // 개인 메모. 빈 문자열 허용. 공유하지 않는다
+  // 개인 메모. 빈 문자열 허용. memoShared가 true일 때만 익명으로 공개한다
   note: string;
   // 별점·관람 시간·태그 익명 공유 동의
   shared: boolean;
+  // 메모 익명 공개 동의 (shared와 따로 받는다). 없으면 false. shared가 false면 항상 false로 읽는다.
+  // 가져오기(parseImport)로 들어온 기록은 항상 false
+  memoShared?: boolean;
   // 기록을 만든 시각, ISO 8601
   createdAt: string;
   // 사용자 태그 (src/lib/userTags.ts의 normalizeTags를 거친 값, 최대 5개). 태그가 없으면 필드를 두지 않는다.

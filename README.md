@@ -142,6 +142,24 @@ npx tsx scripts/fetch-holidays.ts      # data/holidays/holidays.json 갱신
 수집 결과는 실행 요약(Summary)과 `collected-data` 아티팩트(7일 보관)로 남으니,
 저장소의 `data/`를 갱신하려면 아티팩트를 받거나 로컬에서 수집 스크립트를 돌려 PR로 올립니다.
 
+### 개인정보 (관람 기록·익명 공유·공개 메모)
+
+- 관람 기록(날짜·별점·관람 시간·메모·태그)은 브라우저 localStorage에만 저장합니다.
+- 기록마다 "별점·실제 관람 시간·태그 익명 공유"에 동의하면 그 값만 Supabase `shared_ratings`에
+  익명 로그인 id로 올라갑니다. 날짜는 보내지 않습니다.
+- **메모는 사용자가 따로 "메모 익명 공개"에 동의한 경우에만** 공개됩니다(공유 동의가 켜진 기록만 켤 수 있고,
+  기본은 꺼짐). 링크(`http://`·`https://`·`www.`)나 전화번호 형태가 있거나 300자를 넘는 메모는
+  브라우저와 서버 양쪽에서 막습니다. 공유를 끄거나 기록을 지우면 서버 행이 지워져 메모도 함께 사라지고,
+  메모 공개만 끄면 `memo`가 `null`로 바뀝니다. 예전 기록 올리기와 내보내기 파일 가져오기로는 메모가 공개되지 않습니다.
+- 전시 상세의 '관람객 메모'는 `get_exhibition_memos`로 메모와 별점만 받습니다. **작성자(user id)·날짜는 없습니다.**
+- 문제 있는 공개 메모는 Supabase 대시보드에서 해당 행의 `memo`를 `null`로 바꿔 내립니다
+  (별점·관람 시간·태그 공유는 그대로 남습니다).
+  - Table editor: `shared_ratings`에서 행을 찾아 `memo` 칸을 `NULL`로 바꿉니다.
+  - SQL editor:
+    ```sql
+    update shared_ratings set memo = null where exhibition_id = '…' and memo like '…';
+    ```
+
 ## 폴더 구조
 
 ```

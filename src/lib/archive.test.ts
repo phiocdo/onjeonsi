@@ -494,3 +494,68 @@ describe('parseImport / mergeImport', () => {
     expect(loadArchive(s, lookup).data).toEqual(before);
   });
 });
+
+// ─── 메모 공개 동의(memoShared) ─────────────────────────────
+
+describe('memoShared', () => {
+  const base = { entry: ENTRY, date: '2026-11-20', rating: 5, visitMinutes: 70, note: '좋았다', shared: true };
+  const validate = new Ajv({ allErrors: true }).compile(exportSchema);
+
+  it('createRecord: 기본은 false, 폼 값이 true면 true', () => {
+    expect(createRecord(base, NOW)?.memoShared).toBe(false);
+    expect(createRecord({ ...base, memoShared: false }, NOW)?.memoShared).toBe(false);
+    expect(createRecord({ ...base, memoShared: true }, NOW)?.memoShared).toBe(true);
+  });
+
+  it('createRecord: 공유 동의가 꺼져 있거나 메모가 비었으면 true를 넘겨도 false', () => {
+    expect(createRecord({ ...base, shared: false, memoShared: true }, NOW)?.memoShared).toBe(false);
+    expect(createRecord({ ...base, note: '   ', memoShared: true }, NOW)?.memoShared).toBe(false);
+  });
+
+  it('normalizeRecord: 필드가 없던 예전 v2 기록은 false', () => {
+    const { memoShared: _omit, ...old } = validRecord();
+    void _omit;
+    expect('memoShared' in old).toBe(false);
+    expect(normalizeRecord(old, lookup)?.memoShared).toBe(false);
+  });
+
+  it('normalizeRecord: true만 true, 공유가 꺼진 기록은 false, 불리언이 아니면 false', () => {
+    const r = validRecord();
+    expect(normalizeRecord({ ...r, memoShared: true }, lookup)?.memoShared).toBe(true);
+    expect(normalizeRecord({ ...r, shared: false, memoShared: true }, lookup)?.memoShared).toBe(false);
+    expect(normalizeRecord({ ...r, memoShared: 'true' }, lookup)?.memoShared).toBe(false);
+    expect(normalizeRecord({ ...r, memoShared: 1 }, lookup)?.memoShared).toBe(false);
+  });
+
+  it('저장한 뒤 다시 읽어도 그대로 (버전은 2 그대로)', () => {
+    const s = new MemoryStorage();
+    const r = createRecord({ ...base, memoShared: true }, NOW, 'm1');
+    if (!r) throw new Error('fixture');
+    expect(saveArchive(s, { version: 2, records: [r], interests: [] })).toBe(true);
+    expect(JSON.parse(s.data.get(ARCHIVE_KEY)!).version).toBe(2);
+    expect(loadArchive(s, lookup).data.records[0].memoShared).toBe(true);
+  });
+
+  it('buildExport는 memoShared를 그대로 넣고 스키마를 통과한다 (필드가 없어도 통과)', () => {
+    const on = createRecord({ ...base, memoShared: true }, NOW, 'm1')!;
+    const out = buildExport({ version: 2, records: [on], interests: [] }, NOW);
+    expect(out.records[0].memoShared).toBe(true);
+    expect(validate(out), JSON.stringify(validate.errors)).toBe(true);
+    const { memoShared: _omit, ...old } = on;
+    void _omit;
+    expect(validate({ ...out, records: [old] }), JSON.stringify(validate.errors)).toBe(true);
+    expect(validate({ ...out, records: [{ ...on, memoShared: 'yes' }] })).toBe(false);
+  });
+
+  it('parseImport: 파일에서 memoShared가 true여도 가져오면 항상 false (shared도 false)', () => {
+    const on = createRecord({ ...base, memoShared: true }, NOW, 'm1')!;
+    const file = JSON.stringify(buildExport({ version: 2, records: [on], interests: [] }, NOW));
+    const parsed = parseImport(file, lookup, TODAY);
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(parsed.value.records.map((r) => [r.shared, r.memoShared])).toEqual([[false, false]]);
+    const merged = mergeImport(emptyArchive(), parsed.value);
+    expect(merged.data.records[0].memoShared).toBe(false);
+    // 메모 본문은 개인 기록으로 그대로 들어온다
+    expect(merged.data.records[0].note).toBe('좋았다');
+  });
+});

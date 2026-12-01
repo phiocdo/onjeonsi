@@ -559,6 +559,74 @@ textarea:focus-visible {
   width: 18px;
 }
 
+/* 기록 폼의 동의 체크박스 묶음 (공유 동의 + 메모 공개 동의) */
+.archive-consents {
+  display: grid;
+  flex: 1 1 220px;
+  gap: 10px;
+  min-width: 0;
+}
+
+.check-row.memo-consent {
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+}
+
+.check-row.memo-consent input {
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  width: 16px;
+}
+
+.check-row.memo-consent.disabled {
+  opacity: 0.5;
+}
+
+.memo-consent-text {
+  display: grid;
+  gap: 3px;
+}
+
+.memo-consent-text strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.memo-consent-text span {
+  font-size: 11px;
+}
+
+/* 메모 입력란 아래 글자 수 (공개할 메모는 300자까지) */
+.memo-counter {
+  color: var(--muted);
+  font-size: 11px;
+  margin: 0;
+  text-align: right;
+}
+
+.memo-counter.over {
+  color: var(--text);
+  font-weight: 700;
+}
+
+.record-actions button[aria-pressed='true'] {
+  border-color: var(--text);
+  color: var(--text);
+}
+
+.record-actions button:disabled {
+  opacity: 0.45;
+}
+
+/* 같은 전시의 더 최근 공유 기록만 메모가 공개된다는 안내 */
+.record-memo-hint {
+  color: var(--muted);
+  font-size: 11px;
+  margin: 6px 0 0;
+}
+
 .chip {
   background: transparent;
   border: 1px solid var(--line-strong);

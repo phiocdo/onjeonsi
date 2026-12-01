@@ -8,8 +8,9 @@ import { fromVisitRecord, getRatingSummary } from '../lib/ratings'
 import { personalBasis, recommendPersonal, snapshotTags, type Candidate } from '../lib/recommend'
 import { SEED_RECORDS } from '../lib/seed'
 import { getCachedStats, subscribeStats } from '../lib/sharedRatings'
-import { backfillShared, clearAndSync, saveAndSync, shareQueue } from '../lib/shareSync'
+import { backfillShared, clearAndSync, saveAndSync, shareQueue, sharedRecordIdByExhibition } from '../lib/shareSync'
 import { TAGS, tagsOf } from '../lib/tags'
+import { cleanSharedMemo, memoLength, SHARED_MEMO_MAX, SHARED_MEMO_PROBLEM_MESSAGE, sharedMemoProblem } from '../lib/memo'
 import { ARCHIVE_KEY, browserStorage, buildExport, createRecord, emptyArchive, exportFileName, IMPORT_ERROR_MESSAGE, IMPORT_MAX_BYTES, loadArchive, mergeImport, parseImport, viewOf, type RecordStatus } from '../lib/archive'
 import { allowedVisitRange, visitDateProblem, visitFormNotice } from '../lib/visitDate'
 import type { ArchiveData, VisitRecord } from '../types/records'
@@ -17,6 +18,7 @@ import type { ArchiveData, VisitRecord } from '../types/records'
 const WEEK = ['일', '월', '화', '수', '목', '금', '토']
 const STARS = [1, 2, 3, 4, 5]
 const TIMES = Array.from({ length: 95 }, (_, i) => 10 + i * 5)
+const LATEST_ONLY = '이 전시는 가장 최근 공유 기록의 메모만 공개됩니다'
 const STATUS: Record<RecordStatus, string> = { listed: '', ended: ' · 종료된 전시', unlisted: ' · 목록에서 빠진 전시' }
 
 const FIELD: CSSProperties = { display: 'flex', flex: '1 1 68px', flexDirection: 'column', gap: 7, minWidth: 0, fontSize: 12, fontWeight: 700, color: 'var(--muted)' }
@@ -39,7 +41,19 @@ function NEWEST(a: VisitRecord, b: VisitRecord) {
 }
 
 // 관람 기록 항목 표시
-function ITEM({ entry, found, today, share, drop }: { entry: VisitRecord; found: CatalogEntry | undefined; today: string; share: (id: string) => void; drop: (id: string) => void }) {
+// uploadedId: 그 전시에서 서버에 실제로 올라가는 기록 id (shareSync sharedRecordIdByExhibition). 이 기록이 아니면 메모 공개 버튼 비활성
+function ITEM({ entry, found, today, uploadedId, share, shareMemo, drop }: { entry: VisitRecord; found: CatalogEntry | undefined; today: string; uploadedId: string | undefined; share: (id: string) => void; shareMemo: (id: string) => void; drop: (id: string) => void }) {
+  const memoTarget = uploadedId === entry.id
+  const memoOn = memoTarget && entry.shared && entry.memoShared === true
+  // 공유 중이지만 같은 전시의 더 최근 공유 기록이 서버에 올라가는 경우
+  const notLatest = entry.shared && uploadedId !== undefined && !memoTarget
+  const memoTitle = !entry.shared
+    ? '익명 공유를 켠 기록만 메모를 공개할 수 있습니다.'
+    : notLatest
+      ? LATEST_ONLY
+      : !memoTarget
+        ? '관람일이 전시 기간 밖이라 공유되지 않는 기록입니다.'
+        : undefined
   const view = viewOf(entry, found, today)
   const venue = view.venueName || '장소 미상'
   const field = view.field || '전시'
@@ -59,8 +73,10 @@ function ITEM({ entry, found, today, share, drop }: { entry: VisitRecord; found:
         <div className="record-actions">
           {view.status === 'listed' && <button type="button" onClick={() => OPEN(entry.exhibitionId)}>상세 보기</button>}
           <button type="button" onClick={() => share(entry.id)}>{entry.shared ? '익명 공유 중' : '비공개'}</button>
+          <button type="button" aria-pressed={memoOn} disabled={!memoTarget || !entry.shared || (!memoOn && entry.note.trim() === '')} title={memoTitle} onClick={() => shareMemo(entry.id)}>{memoOn ? '메모 공개 중' : '메모 비공개'}</button>
           <button type="button" onClick={() => drop(entry.id)}>삭제</button>
         </div>
+        {notLatest && <p className="record-memo-hint">{LATEST_ONLY}</p>}
       </div>
     </article>
   )
@@ -92,6 +108,8 @@ export default function Archive() {
   const [note, setNote] = useState('')
   const [tags, setTags] = useState<string[]>([])
   const [shared, setShared] = useState(false)
+  // 메모 익명 공개 동의. 공유 동의가 꺼져 있거나 메모가 비었으면 체크박스가 비활성이고 꺼진 것으로 본다
+  const [memoShared, setMemoShared] = useState(false)
   const importInput = useRef<HTMLInputElement>(null)
   // 저장하지 못해 화면에만 있는 변경이 있는지. UPDATE가 저장에 실패하면 켜지고, 저장에 성공하거나 화면을
   // 저장소 내용으로 바꾸면(다른 탭 변경·전체 삭제) 꺼진다. 꺼져 있으면 화면과 저장소가 같다 — 가져오기가 이 전제를 쓴다.
@@ -132,6 +150,8 @@ export default function Archive() {
 
   const { records, interests } = archive
   const sorted = useMemo(() => [...records].sort(NEWEST), [records])
+  // 전시마다 서버에 올라가는 기록 id. planShareSync와 같은 규칙(latestSharedRecord)이라 화면과 서버가 같은 기록을 가리킨다
+  const uploaded = useMemo(() => sharedRecordIdByExhibition(records, today), [records, today])
   const dates = useMemo(() => new Set(records.map((r) => r.date)), [records])
   const daily = sorted.filter((r) => r.date === picked)
   const selection = map.get(exhibit)
@@ -139,7 +159,12 @@ export default function Archive() {
   const period = selected ?? {}
   const range = allowedVisitRange(period, today)
   const dateNotice = exhibit ? visitFormNotice(date, period, today) : null
-  const blocked = !exhibit || range.empty || dateNotice !== null || !TIMES.includes(Number(time))
+  const noteEmpty = note.trim() === ''
+  const memoOn = shared && memoShared && !noteEmpty
+  const memoChars = memoLength(cleanSharedMemo(note))
+  // 메모 공개를 켰는데 공개할 수 없는 메모면 이유를 보여 주고 저장을 막는다 (켜 둔 채 저장하면 공개되는 줄 알 수 있다)
+  const memoProblem = memoOn ? sharedMemoProblem(note) : null
+  const blocked = !exhibit || range.empty || dateNotice !== null || !TIMES.includes(Number(time)) || memoProblem !== null
 
   const myRecords = useMemo(() => records.map((r) => {
     const found = map.get(r.exhibitionId)
@@ -186,8 +211,9 @@ export default function Archive() {
     const found = map.get(exhibit)
     if (!found || !TIMES.includes(Number(time))) return
     if (visitDateProblem(date, found.exhibition, today)) return
+    if (memoOn && sharedMemoProblem(note) !== null) return
 
-    const entry = createRecord({ entry: found, date, rating: Number(rating), visitMinutes: Number(time), note, shared, tags })
+    const entry = createRecord({ entry: found, date, rating: Number(rating), visitMinutes: Number(time), note, shared, memoShared: memoOn, tags })
     if (!entry) return
     UPDATE((prev) => ({ ...prev, records: [entry, ...prev.records] }), entry.shared ? [entry.exhibitionId] : [])
     setPicked(entry.date)
@@ -195,13 +221,33 @@ export default function Archive() {
     setView({ year, month: month - 1 })
     setNote('')
     setTags([])
+    setMemoShared(false)
   }
 
-  // 기록 공유 상태 전환 및 서버 반영
+  // 기록 공유 상태 전환 및 서버 반영. 공유를 끄면 메모 공개도 같이 끈다(서버 행은 삭제되어 메모도 사라진다).
+  // 다시 켜도 메모 공개는 꺼진 채로 둔다 — 메모는 따로 다시 동의해야 공개된다
   function SHARE(id: string) {
     const target = records.find((r) => r.id === id)
     if (!target) return
-    UPDATE((prev) => ({ ...prev, records: prev.records.map((r) => (r.id === id ? { ...r, shared: !r.shared } : r)) }), [target.exhibitionId])
+    UPDATE((prev) => ({ ...prev, records: prev.records.map((r) => (r.id === id ? { ...r, shared: !r.shared, memoShared: false } : r)) }), [target.exhibitionId])
+  }
+
+  // 기록의 메모 공개 전환. 공유 중인 기록만. 켤 때는 확인을 받고, 공개할 수 없는 메모면 이유를 알리고 켜지 않는다.
+  // 끄면 서버 행은 남기고 memo만 null로 다시 올린다
+  function SHARE_MEMO(id: string) {
+    const target = records.find((r) => r.id === id)
+    // 서버에 올라가는 기록(그 전시의 최신 공유 기록)에서만 바꾼다
+    if (!target || !target.shared || uploaded.get(target.exhibitionId) !== id) return
+    const turningOn = target.memoShared !== true
+    if (turningOn) {
+      const problem = sharedMemoProblem(target.note)
+      if (problem) {
+        window.alert(SHARED_MEMO_PROBLEM_MESSAGE[problem])
+        return
+      }
+      if (!window.confirm('이 메모가 다른 관람자에게 익명으로 보입니다. 공개할까요?')) return
+    }
+    UPDATE((prev) => ({ ...prev, records: prev.records.map((r) => (r.id === id ? { ...r, memoShared: turningOn && r.shared } : r)) }), [target.exhibitionId])
   }
 
   // 관람 기록 삭제 및 공유 동기화
@@ -271,7 +317,7 @@ export default function Archive() {
     }
     const adding = [preview.added ? `기록 ${preview.added}개` : '', preview.interestsAdded ? `관심 주제 ${preview.interestsAdded}개` : ''].filter(Boolean).join('와 ')
     const message = [`${adding}를 가져옵니다.`, ...skipped]
-    if (preview.added) message.push('가져온 기록은 익명 공유가 꺼진 상태로 들어갑니다. 공유하려면 기록마다 다시 켜십시오.')
+    if (preview.added) message.push('가져온 기록은 익명 공유와 메모 공개가 꺼진 상태로 들어갑니다. 공유하려면 기록마다 다시 켜십시오.')
     if (!window.confirm(message.join('\n'))) return
     // 파일을 읽는 동안 저장에 실패한 변경이 생겼을 수 있어 합치기 직전에 한 번 더 본다
     if (importBlocked()) return
@@ -294,7 +340,7 @@ export default function Archive() {
 
   // 아카이브 전체 삭제 및 서버 동기화
   function WIPE() {
-    if (!window.confirm(`기록 ${records.length}개와 관심 주제를 모두 삭제합니다. 익명 공유한 별점·관람 시간·태그도 서버에서 삭제합니다. 되돌릴 수 없습니다.\n먼저 내보내기로 백업해 두십시오.`)) return
+    if (!window.confirm(`기록 ${records.length}개와 관심 주제를 모두 삭제합니다. 익명 공유한 별점·관람 시간·태그와 공개한 메모도 서버에서 삭제합니다. 되돌릴 수 없습니다.\n먼저 내보내기로 백업해 두십시오.`)) return
     // 저장소에서 지우지 못했으면 화면도 그대로 두고 서버도 부르지 않는다 (화면만 비우면 새로고침 때 기록이 되살아나 헷갈린다)
     // 지웠으면 서버의 내 공유 행 전부 삭제. 앞서 대기 중이던 전시별 작업은 버리고, 실패하면 '전체 삭제'로 다시 시도를 기다린다
     if (!clearAndSync(storage)) {
@@ -319,6 +365,7 @@ export default function Archive() {
           {sync.pendingCount > 0 && (
             <p className="archive-warning" role="alert">
               공유 변경을 서버에 반영하지 못했습니다 ({sync.pendingCount}건).{' '}
+              {sync.memoRejected && '메모에 링크나 전화번호가 있어 공개할 수 없어요. 그 기록의 메모 공개를 끈 뒤 다시 시도하십시오. '}
               <button type="button" className="text-button" disabled={sync.busy} onClick={() => shareQueue.retryAll()}>다시 시도</button>
             </p>
           )}
@@ -341,12 +388,23 @@ export default function Archive() {
               <label htmlFor="archive-note" style={{ fontSize: 12, color: 'var(--muted)' }}>관람 메모 (선택)</label>
               <div style={{ display: 'flex', alignItems: 'stretch', gap: 12, minWidth: 0 }}>
                 {selected && <div style={POSTER}>{selected.imageUrl ? <img src={selected.imageUrl} alt={`${selected.title} 포스터`} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain' }} /> : <span className="poster-empty" style={{ position: 'absolute', inset: 0 }}>포스터 없음</span>}</div>}
-                <textarea id="archive-note" style={{ flex: 1, minWidth: 0, width: 0, minHeight: 160, height: 160, boxSizing: 'border-box', margin: 0, padding: 14, lineHeight: 1.7, resize: 'vertical' }} placeholder="기억에 남는 작품이나 감상을 적어보세요." value={note} onChange={(e) => setNote(e.target.value)} />
+                <textarea id="archive-note" style={{ flex: 1, minWidth: 0, width: 0, minHeight: 160, height: 160, boxSizing: 'border-box', margin: 0, padding: 14, lineHeight: 1.7, resize: 'vertical' }} placeholder="기억에 남는 작품이나 감상을 적어보세요." value={note} onChange={(e) => setNote(e.target.value)} aria-describedby="archive-note-count" />
               </div>
+              <p id="archive-note-count" className={memoChars > SHARED_MEMO_MAX ? 'memo-counter over' : 'memo-counter'} aria-live="polite">{memoChars}/{SHARED_MEMO_MAX}자{memoChars > SHARED_MEMO_MAX ? ' · 공개할 메모는 300자까지' : ''}</p>
+              {memoProblem && <p className="archive-warning" role="alert">{SHARED_MEMO_PROBLEM_MESSAGE[memoProblem]} 메모를 고치거나 메모 공개 동의를 끄십시오.</p>}
             </div>
             <TagInput value={tags} onChange={setTags} />
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12, borderTop: '1px solid var(--line)', paddingTop: 16 }}>
-              <label className="check-row" style={{ flex: '1 1 220px', alignItems: 'center', margin: 0, gap: 9 }}><input type="checkbox" checked={shared} onChange={(e) => setShared(e.target.checked)} style={{ width: 16, height: 16, margin: 0, padding: 0 }} /><span style={{ display: 'grid', gap: 3 }}><strong style={{ color: 'var(--text)', fontWeight: 600 }}>별점·실제 관람 시간·태그를 익명으로 공유하는 데 동의합니다.</strong><span style={{ fontSize: 11 }}>메모와 날짜는 공유하지 않습니다.</span></span></label>
+              <div className="archive-consents">
+                <label className="check-row" style={{ flex: '1 1 220px', alignItems: 'center', margin: 0, gap: 9 }}><input type="checkbox" checked={shared} onChange={(e) => { setShared(e.target.checked); if (!e.target.checked) setMemoShared(false) }} style={{ width: 16, height: 16, margin: 0, padding: 0 }} /><span style={{ display: 'grid', gap: 3 }}><strong style={{ color: 'var(--text)', fontWeight: 600 }}>별점·실제 관람 시간·태그를 익명으로 공유하는 데 동의합니다.</strong><span style={{ fontSize: 11 }}>메모는 아래에서 따로 동의할 때만 공개됩니다. 날짜는 공유하지 않습니다.</span></span></label>
+                <label className={!shared || noteEmpty ? 'check-row memo-consent disabled' : 'check-row memo-consent'}>
+                  <input type="checkbox" checked={memoOn} disabled={!shared || noteEmpty} onChange={(e) => setMemoShared(e.target.checked)} />
+                  <span className="memo-consent-text">
+                    <strong>메모를 익명으로 공개하는 데 동의합니다.</strong>
+                    <span>다른 관람자가 전시 상세에서 볼 수 있어요. 이름·연락처 등 개인정보는 쓰지 마세요.</span>
+                  </span>
+                </label>
+              </div>
               <button type="button" className="primary-button" style={{ minHeight: 44, padding: '0 24px', flex: '0 0 auto', marginLeft: 'auto', opacity: blocked ? 0.45 : 1 }} onClick={SAVE} disabled={blocked}>기록 저장</button>
             </div>
           </div>
@@ -370,7 +428,7 @@ export default function Archive() {
 
             <div className="diary">
               <h3>{FORMAT(picked)} 일기</h3>
-              {daily.length ? daily.map((entry) => <ITEM key={entry.id} entry={entry} found={map.get(entry.exhibitionId)} today={today} share={SHARE} drop={DROP} />) : <p className="empty-result">이 날 남긴 기록이 없어요.</p>}
+              {daily.length ? daily.map((entry) => <ITEM key={entry.id} entry={entry} found={map.get(entry.exhibitionId)} today={today} uploadedId={uploaded.get(entry.exhibitionId)} share={SHARE} shareMemo={SHARE_MEMO} drop={DROP} />) : <p className="empty-result">이 날 남긴 기록이 없어요.</p>}
             </div>
           </div>
 
@@ -388,7 +446,7 @@ export default function Archive() {
             </div>
             {sorted.length ? (
               <div className="record-list">
-                {sorted.map((entry) => <ITEM key={entry.id} entry={entry} found={map.get(entry.exhibitionId)} today={today} share={SHARE} drop={DROP} />)}
+                {sorted.map((entry) => <ITEM key={entry.id} entry={entry} found={map.get(entry.exhibitionId)} today={today} uploadedId={uploaded.get(entry.exhibitionId)} share={SHARE} shareMemo={SHARE_MEMO} drop={DROP} />)}
               </div>
             ) : (
               <p className="empty-result">아직 기록이 없습니다. 위에서 첫 기록을 남기십시오.</p>

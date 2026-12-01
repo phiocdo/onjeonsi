@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import seedJson from '../../data/reviews/seed.json';
 import { fromSeedReview, getRatingSummary, type SeedReviewInput } from './ratings';
-import { buildExampleMemos, memosFor } from './visitorMemos';
+import { buildExampleMemos, memosFor, pickVisitorMemos } from './visitorMemos';
 
 const r = (exhibitionId: string, rating: number, memo?: unknown, venueId = 'v1'): SeedReviewInput =>
   ({ exhibitionId, venueId, rating, visitMinutes: 60, memo }) as SeedReviewInput;
@@ -81,5 +81,46 @@ describe('memo는 별점 집계에 영향을 주지 않는다', () => {
     const b = getRatingSummary('e1', 'v1', { seed: without.map(fromSeedReview) });
     expect(a).toEqual(b);
     expect(a).toMatchObject({ level: 'seed', count: 3, averageRating: 4, label: '예시 기록' });
+  });
+});
+
+describe('pickVisitorMemos (상세 창에 보여 줄 메모 고르기)', () => {
+  const source = buildExampleMemos([r('e1', 5, '예시 메모')]);
+  const shared = [
+    { memo: '관람객 메모 1', stars: 4 },
+    { memo: '관람객 메모 2', stars: 2 },
+  ];
+
+  it('공개 메모가 있으면 공개 메모만 (kind shared, 받은 순서 그대로), 예시 메모는 숨긴다', () => {
+    for (const level of ['seed', 'exhibition', 'venue', 'none', undefined] as const) {
+      const pick = pickVisitorMemos('e1', level, shared, source);
+      expect(pick?.kind).toBe('shared');
+      expect(pick?.memos).toEqual([
+        { text: '관람객 메모 1', rating: 4, kind: 'shared' },
+        { text: '관람객 메모 2', rating: 2, kind: 'shared' },
+      ]);
+      expect(pick?.memos.some((m) => m.kind === 'example')).toBe(false);
+    }
+  });
+
+  it('공개 메모가 0개면 level seed일 때만 예시 메모', () => {
+    expect(pickVisitorMemos('e1', 'seed', [], source)).toEqual({ kind: 'example', memos: [{ text: '예시 메모', rating: 5, kind: 'example' }] });
+    expect(pickVisitorMemos('e1', 'exhibition', [], source)).toBeNull();
+    expect(pickVisitorMemos('e1', 'venue', [], source)).toBeNull();
+    expect(pickVisitorMemos('e1', undefined, [], source)).toBeNull();
+  });
+
+  it('받는 중(undefined)이면 지금처럼 예시 조건 그대로', () => {
+    expect(pickVisitorMemos('e1', 'seed', undefined, source)?.kind).toBe('example');
+    expect(pickVisitorMemos('e1', 'exhibition', undefined, source)).toBeNull();
+  });
+
+  it('공개 메모도 예시 메모도 없으면 null', () => {
+    expect(pickVisitorMemos('없는 전시', 'seed', [], source)).toBeNull();
+  });
+
+  it('공개 메모에는 작성자·날짜가 없다 (text·rating·kind만)', () => {
+    const pick = pickVisitorMemos('e1', 'seed', shared, source);
+    for (const m of pick?.memos ?? []) expect(Object.keys(m).sort()).toEqual(['kind', 'rating', 'text']);
   });
 });
